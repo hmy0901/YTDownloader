@@ -1,0 +1,16 @@
+# Extracted temporary folder
+_extracted_tmp/
+
+# Executables & bundled binaries
+*.exe
+ffmpeg/
+ytdlp.exe
+yt-dlp.exe
+
+# Downloaded media / output folders
+*.mp3
+*.mp4
+*.m4a
+*.webm
+*.part
+*.ytdl
