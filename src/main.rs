@@ -78,7 +78,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "YTDownloader v7.4.3",
+        "YTDownloader v7.5.0",
         options,
         Box::new(|cc| {
             cc.egui_ctx

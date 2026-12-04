@@ -20,7 +20,7 @@ pub enum WorkerMsg {
     Log(String),
     EnvProgress { label: String, progress: f32 },
     EnvFinished { ok: bool, ytdlp_ok: bool, ffmpeg_ok: bool },
-    DownloadStarted(u32),
+    DownloadStarted,
     DownloadProgress(f32),
     DownloadStatus(String),
     DownloadFinished { cancelled: bool },
@@ -77,7 +77,7 @@ fn download_file_with_progress(
     });
 
     let resp = ureq::get(url)
-        .set("User-Agent", "YTDownloader/7.4.3")
+        .set("User-Agent", "YTDownloader/7.5.0")
         .call()
         .map_err(|e| format!("下載 {label} 失敗: {e}"))?;
 

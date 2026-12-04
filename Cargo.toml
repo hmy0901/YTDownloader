@@ -1,6 +1,6 @@
 [package]
 name = "YTDownloader"
-version = "7.4.3"
+version = "7.5.0"
 edition = "2021"
 description = "YouTube Audio & Video Downloader"
 

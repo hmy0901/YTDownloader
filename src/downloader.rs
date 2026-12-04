@@ -1,10 +1,11 @@
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -541,6 +542,16 @@ pub struct DownloadConfig {
     pub autonumber_start: u32,
     pub continue_dl: bool,
     pub ignore_errors: bool,
+    pub concurrent_downloads: bool,
+    pub max_concurrent: usize,
+}
+
+pub fn parse_urls(urls_text: &str) -> Vec<String> {
+    urls_text
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
 }
 
 fn parse_progress_percentage(line: &str) -> Option<f32> {
@@ -901,12 +912,73 @@ pub fn stop_process_tree(pid: u32) -> Result<(), String> {
     }
 }
 
+pub fn suspend_all_processes(active_pids: &Arc<Mutex<HashSet<u32>>>) -> Result<usize, String> {
+    let pids: Vec<u32> = active_pids
+        .lock()
+        .map(|g| g.iter().copied().collect())
+        .unwrap_or_default();
+    let mut count = 0;
+    for pid in pids {
+        suspend_process(pid)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+pub fn resume_all_processes(active_pids: &Arc<Mutex<HashSet<u32>>>) -> Result<usize, String> {
+    let pids: Vec<u32> = active_pids
+        .lock()
+        .map(|g| g.iter().copied().collect())
+        .unwrap_or_default();
+    let mut count = 0;
+    for pid in pids {
+        resume_process(pid)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+pub fn stop_all_processes(active_pids: &Arc<Mutex<HashSet<u32>>>) -> Result<usize, String> {
+    let pids: Vec<u32> = active_pids
+        .lock()
+        .map(|g| g.iter().copied().collect())
+        .unwrap_or_default();
+    let mut count = 0;
+    for pid in pids {
+        stop_process_tree(pid)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+fn update_aggregate_progress(
+    progress_slots: &Arc<Mutex<Vec<f32>>>,
+    task_idx: usize,
+    value: f32,
+    tx: &Sender<WorkerMsg>,
+) {
+    if let Ok(mut slots) = progress_slots.lock() {
+        if let Some(slot) = slots.get_mut(task_idx) {
+            *slot = value.clamp(0.0, 1.0);
+        }
+        let total = slots.len().max(1) as f32;
+        let sum: f32 = slots.iter().sum();
+        let _ = tx.send(WorkerMsg::DownloadProgress((sum / total).clamp(0.0, 1.0)));
+    }
+}
+
 pub fn start_download(
     config: DownloadConfig,
     cancel_flag: Arc<AtomicBool>,
+    paused_flag: Arc<AtomicBool>,
+    active_pids: Arc<Mutex<HashSet<u32>>>,
     tx: Sender<WorkerMsg>,
 ) {
     std::thread::spawn(move || {
+        if let Ok(mut guard) = active_pids.lock() {
+            guard.clear();
+        }
+
         let exe = ytdlp_path(&config.base_dir);
         if !exe.is_file() {
             let _ = tx.send(WorkerMsg::Log(
@@ -916,13 +988,7 @@ pub fn start_download(
             return;
         }
 
-        let urls: Vec<String> = config
-            .urls_text
-            .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect();
-
+        let urls = parse_urls(&config.urls_text);
         if urls.is_empty() {
             let _ = tx.send(WorkerMsg::Log(
                 "[錯誤] 請輸入至少一個有效的網址。".to_string(),
@@ -940,86 +1006,198 @@ pub fn start_download(
             return;
         }
 
-        let (args, notes) = build_ytdlp_args(&config, &urls);
-        for note in notes {
-            let _ = tx.send(WorkerMsg::Log(note));
-        }
+        let total = urls.len();
+        let worker_count = if config.concurrent_downloads {
+            config.max_concurrent.clamp(2, 5).min(total)
+        } else {
+            1
+        };
 
-        let _ = tx.send(WorkerMsg::DownloadStatus("正在下載中...".to_string()));
+        let mode_desc = if config.concurrent_downloads && worker_count > 1 {
+            format!("並行模式 (最多 {worker_count} 個任務同時下載)")
+        } else {
+            "循序模式 (逐一獨立執行)".to_string()
+        };
+
+        let _ = tx.send(WorkerMsg::DownloadStatus(format!(
+            "正在下載中... (0/{total})"
+        )));
         let _ = tx.send(WorkerMsg::Log(format!(
-            "[開始] 共 {} 個目標網址，輸出至: {}",
-            urls.len(),
+            "[開始] 共 {total} 個獨立任務（{mode_desc}），輸出至: {}",
             config.output_dir.display()
         )));
 
-        let mut cmd = Command::new(&exe);
-        cmd.args(&args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let queue = Arc::new(Mutex::new(
+            urls.into_iter().enumerate().collect::<VecDeque<(usize, String)>>(),
+        ));
+        let progress_slots = Arc::new(Mutex::new(vec![0.0_f32; total]));
+        let completed_count = Arc::new(AtomicUsize::new(0));
+        let failed_count = Arc::new(AtomicUsize::new(0));
 
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        let mut worker_handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let queue_c = queue.clone();
+            let config_c = config.clone();
+            let exe_c = exe.clone();
+            let cancel_c = cancel_flag.clone();
+            let paused_c = paused_flag.clone();
+            let pids_c = active_pids.clone();
+            let progress_c = progress_slots.clone();
+            let completed_c = completed_count.clone();
+            let failed_c = failed_count.clone();
+            let tx_c = tx.clone();
 
-        match cmd.spawn() {
-            Ok(mut child) => {
-                let pid = child.id();
-                let _ = tx.send(WorkerMsg::DownloadStarted(pid));
+            let handle = std::thread::spawn(move || loop {
+                if cancel_c.load(Ordering::SeqCst) {
+                    break;
+                }
 
-                let stdout_handle = child.stdout.take().map(|stdout| {
-                    let tx_out = tx.clone();
-                    std::thread::spawn(move || {
-                        let reader = BufReader::new(stdout);
-                        for line in reader.lines().map_while(Result::ok) {
-                            if let Some(pct) = parse_progress_percentage(&line) {
-                                let _ = tx_out.send(WorkerMsg::DownloadProgress(pct));
-                            }
-                            let _ = tx_out.send(WorkerMsg::Log(line));
+                let next_task = {
+                    let mut q = match queue_c.lock() {
+                        Ok(g) => g,
+                        Err(_) => break,
+                    };
+                    q.pop_front()
+                };
+
+                let Some((task_idx, url)) = next_task else {
+                    break;
+                };
+                let task_num = task_idx + 1;
+                let tag = format!("[任務 #{task_num}]");
+
+                let single_url = [url.clone()];
+                let (args, notes) = build_ytdlp_args(&config_c, &single_url);
+                for note in notes {
+                    let _ = tx_c.send(WorkerMsg::Log(format!("{tag} {note}")));
+                }
+                let _ = tx_c.send(WorkerMsg::Log(format!("{tag} 開始處理: {url}")));
+
+                let mut cmd = Command::new(&exe_c);
+                cmd.args(&args)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+
+                #[cfg(windows)]
+                cmd.creation_flags(CREATE_NO_WINDOW);
+
+                match cmd.spawn() {
+                    Ok(mut child) => {
+                        let pid = child.id();
+                        if let Ok(mut guard) = pids_c.lock() {
+                            guard.insert(pid);
                         }
-                    })
-                });
+                        let _ = tx_c.send(WorkerMsg::DownloadStarted);
 
-                let stderr_handle = child.stderr.take().map(|stderr| {
-                    let tx_err = tx.clone();
-                    std::thread::spawn(move || {
-                        let reader = BufReader::new(stderr);
-                        for line in reader.lines().map_while(Result::ok) {
-                            let _ = tx_err.send(WorkerMsg::Log(format!("[stderr] {line}")));
+                        if paused_c.load(Ordering::SeqCst) {
+                            let _ = suspend_process(pid);
                         }
-                    })
-                });
 
-                let success = child.wait().map(|s| s.success()).unwrap_or(false);
-                if let Some(h) = stdout_handle {
-                    let _ = h.join();
-                }
-                if let Some(h) = stderr_handle {
-                    let _ = h.join();
-                }
+                        let stdout_handle = child.stdout.take().map(|stdout| {
+                            let tx_out = tx_c.clone();
+                            let progress_out = progress_c.clone();
+                            let tag_out = tag.clone();
+                            std::thread::spawn(move || {
+                                let reader = BufReader::new(stdout);
+                                for line in reader.lines().map_while(Result::ok) {
+                                    if let Some(pct) = parse_progress_percentage(&line) {
+                                        update_aggregate_progress(
+                                            &progress_out,
+                                            task_idx,
+                                            pct,
+                                            &tx_out,
+                                        );
+                                    }
+                                    let _ = tx_out.send(WorkerMsg::Log(format!("{tag_out} {line}")));
+                                }
+                            })
+                        });
 
-                let cancelled = cancel_flag.load(Ordering::SeqCst);
-                if cancelled {
-                    let _ = tx.send(WorkerMsg::DownloadStatus("已停止".to_string()));
-                    let _ = tx.send(WorkerMsg::DownloadFinished { cancelled: true });
-                } else if success {
-                    let _ = tx.send(WorkerMsg::DownloadProgress(1.0));
-                    let _ = tx.send(WorkerMsg::DownloadStatus("下載完成！".to_string()));
-                    let _ = tx.send(WorkerMsg::Log("[完成] 所有下載任務已順利完成。".to_string()));
-                    let _ = tx.send(WorkerMsg::DownloadFinished { cancelled: false });
-                } else {
-                    let _ = tx.send(WorkerMsg::DownloadStatus(
-                        "下載結束（部分或全部任務失敗）".to_string(),
-                    ));
-                    let _ = tx.send(WorkerMsg::Log(
-                        "[失敗] yt-dlp 回傳非零狀態碼，請檢查上方日誌訊息。".to_string(),
-                    ));
-                    let _ = tx.send(WorkerMsg::DownloadFinished { cancelled: false });
+                        let stderr_handle = child.stderr.take().map(|stderr| {
+                            let tx_err = tx_c.clone();
+                            let tag_err = tag.clone();
+                            std::thread::spawn(move || {
+                                let reader = BufReader::new(stderr);
+                                for line in reader.lines().map_while(Result::ok) {
+                                    let _ = tx_err
+                                        .send(WorkerMsg::Log(format!("{tag_err} [stderr] {line}")));
+                                }
+                            })
+                        });
+
+                        let success = child.wait().map(|s| s.success()).unwrap_or(false);
+                        if let Some(h) = stdout_handle {
+                            let _ = h.join();
+                        }
+                        if let Some(h) = stderr_handle {
+                            let _ = h.join();
+                        }
+
+                        if let Ok(mut guard) = pids_c.lock() {
+                            guard.remove(&pid);
+                        }
+
+                        if cancel_c.load(Ordering::SeqCst) {
+                            break;
+                        }
+
+                        let done = completed_c.fetch_add(1, Ordering::SeqCst) + 1;
+                        if success {
+                            update_aggregate_progress(&progress_c, task_idx, 1.0, &tx_c);
+                            let _ = tx_c.send(WorkerMsg::Log(format!("{tag} 下載完成。")));
+                        } else {
+                            failed_c.fetch_add(1, Ordering::SeqCst);
+                            let _ = tx_c.send(WorkerMsg::Log(format!(
+                                "{tag} [失敗] yt-dlp 回傳非零狀態碼。"
+                            )));
+                        }
+                        let _ = tx_c.send(WorkerMsg::DownloadStatus(format!(
+                            "正在下載中... ({done}/{total})"
+                        )));
+                    }
+                    Err(e) => {
+                        failed_c.fetch_add(1, Ordering::SeqCst);
+                        let done = completed_c.fetch_add(1, Ordering::SeqCst) + 1;
+                        let _ = tx_c.send(WorkerMsg::Log(format!(
+                            "{tag} [錯誤] 無法啟動 ytdlp.exe: {e}"
+                        )));
+                        let _ = tx_c.send(WorkerMsg::DownloadStatus(format!(
+                            "正在下載中... ({done}/{total})"
+                        )));
+                    }
                 }
-            }
-            Err(e) => {
-                let _ = tx.send(WorkerMsg::DownloadStatus("啟動失敗".to_string()));
-                let _ = tx.send(WorkerMsg::Log(format!("[錯誤] 無法啟動 ytdlp.exe: {e}")));
-                let _ = tx.send(WorkerMsg::DownloadFinished { cancelled: false });
-            }
+            });
+            worker_handles.push(handle);
+        }
+
+        for handle in worker_handles {
+            let _ = handle.join();
+        }
+
+        if let Ok(mut guard) = active_pids.lock() {
+            guard.clear();
+        }
+
+        let cancelled = cancel_flag.load(Ordering::SeqCst);
+        let failed = failed_count.load(Ordering::SeqCst);
+        if cancelled {
+            let _ = tx.send(WorkerMsg::DownloadStatus("已停止".to_string()));
+            let _ = tx.send(WorkerMsg::DownloadFinished { cancelled: true });
+        } else if failed == 0 {
+            let _ = tx.send(WorkerMsg::DownloadProgress(1.0));
+            let _ = tx.send(WorkerMsg::DownloadStatus("下載完成！".to_string()));
+            let _ = tx.send(WorkerMsg::Log(format!(
+                "[完成] 全部 {total} 個任務已順利完成。"
+            )));
+            let _ = tx.send(WorkerMsg::DownloadFinished { cancelled: false });
+        } else {
+            let _ = tx.send(WorkerMsg::DownloadStatus(format!(
+                "下載結束（{failed}/{total} 個任務失敗）"
+            )));
+            let _ = tx.send(WorkerMsg::Log(format!(
+                "[警告] 共 {failed}/{total} 個任務失敗，請檢查上方日誌訊息。"
+            )));
+            let _ = tx.send(WorkerMsg::DownloadFinished { cancelled: false });
         }
     });
 }
@@ -1047,6 +1225,8 @@ mod tests {
             autonumber_start: 1,
             continue_dl: true,
             ignore_errors: true,
+            concurrent_downloads: false,
+            max_concurrent: 3,
         }
     }
 
@@ -1276,5 +1456,28 @@ mod tests {
         assert!(args_sub.windows(2).any(|w| {
             w == ["-o", r"MyPodcastTest\%(autonumber)03d - %(title)s.%(ext)s"]
         }));
+    }
+
+    #[test]
+    fn test_multi_url_splitting_and_independent_autonumber() {
+        let mut cfg = sample_config();
+        cfg.urls_text = "\n  https://www.youtube.com/playlist?list=AAA  \n\nhttps://www.youtube.com/playlist?list=BBB\n".to_string();
+        cfg.autonumber_start = 5;
+
+        let urls = parse_urls(&cfg.urls_text);
+        assert_eq!(urls.len(), 2);
+        assert_eq!(urls[0], "https://www.youtube.com/playlist?list=AAA");
+        assert_eq!(urls[1], "https://www.youtube.com/playlist?list=BBB");
+
+        // Each URL generates its own independent ytdlp.exe invocation with independent autonumber-start
+        let (args_a, _) = build_ytdlp_args(&cfg, &[urls[0].clone()]);
+        let (args_b, _) = build_ytdlp_args(&cfg, &[urls[1].clone()]);
+
+        assert_eq!(args_a.last().unwrap(), "https://www.youtube.com/playlist?list=AAA");
+        assert_eq!(args_b.last().unwrap(), "https://www.youtube.com/playlist?list=BBB");
+        assert!(!args_a.contains(&urls[1]));
+        assert!(!args_b.contains(&urls[0]));
+        assert!(args_a.windows(2).any(|w| w == ["--autonumber-start", "5"]));
+        assert!(args_b.windows(2).any(|w| w == ["--autonumber-start", "5"]));
     }
 }

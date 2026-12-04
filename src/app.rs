@@ -1,15 +1,16 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 
 use crate::downloader::{
-    compile_modular_template, default_modular_blocks, preview_filename, resume_process,
-    sanitize_windows_text, start_download, stop_process_tree, suspend_process, AudioFormat,
+    compile_modular_template, default_modular_blocks, preview_filename, resume_all_processes,
+    sanitize_windows_text, start_download, stop_all_processes, suspend_all_processes, AudioFormat,
     AudioQuality, CookieSource, DateFormat, DateSource, DownloadConfig, DownloadMode, NamingBlock,
     NamingBlockItem, NamingRulePreset, NumberSeqSource, TimeFormat, TimeSource, VideoContainer,
     VideoResolution,
@@ -57,7 +58,9 @@ pub struct YtDownloaderApp {
     update_busy: bool,
     download_busy: bool,
     download_paused: bool,
-    active_pid: Option<u32>,
+    has_active_process: bool,
+    active_pids: Arc<Mutex<HashSet<u32>>>,
+    paused_flag: Arc<AtomicBool>,
     cancel_flag: Arc<AtomicBool>,
     download_progress: f32,
     download_status: String,
@@ -86,6 +89,8 @@ pub struct YtDownloaderApp {
     autonumber_start: u32,
     continue_dl: bool,
     ignore_errors: bool,
+    concurrent_downloads: bool,
+    max_concurrent: usize,
 
     logs: Vec<String>,
     tx: Sender<WorkerMsg>,
@@ -111,7 +116,9 @@ impl YtDownloaderApp {
             update_busy: false,
             download_busy: false,
             download_paused: false,
-            active_pid: None,
+            has_active_process: false,
+            active_pids: Arc::new(Mutex::new(HashSet::new())),
+            paused_flag: Arc::new(AtomicBool::new(false)),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             download_progress: 0.0,
             download_status: "待機中".to_string(),
@@ -137,6 +144,8 @@ impl YtDownloaderApp {
             autonumber_start: 1,
             continue_dl: true,
             ignore_errors: true,
+            concurrent_downloads: false,
+            max_concurrent: 3,
             logs: vec![format!("工作目錄: {}", base_dir.display())],
             tx,
             rx,
@@ -244,6 +253,8 @@ impl YtDownloaderApp {
             autonumber_start: self.autonumber_start,
             continue_dl: self.continue_dl,
             ignore_errors: self.ignore_errors,
+            concurrent_downloads: self.concurrent_downloads,
+            max_concurrent: self.max_concurrent,
         }
     }
 
@@ -278,8 +289,8 @@ impl YtDownloaderApp {
                         "部分元件初始化失敗，請查看下方日誌。".to_string()
                     };
                 }
-                WorkerMsg::DownloadStarted(pid) => {
-                    self.active_pid = Some(pid);
+                WorkerMsg::DownloadStarted => {
+                    self.has_active_process = true;
                 }
                 WorkerMsg::DownloadProgress(p) => {
                     self.download_progress = p;
@@ -290,7 +301,8 @@ impl YtDownloaderApp {
                 WorkerMsg::DownloadFinished { cancelled } => {
                     self.download_busy = false;
                     self.download_paused = false;
-                    self.active_pid = None;
+                    self.has_active_process = false;
+                    self.paused_flag.store(false, Ordering::SeqCst);
                     if cancelled {
                         self.download_status = "已停止".to_string();
                     }
@@ -628,7 +640,7 @@ impl eframe::App for YtDownloaderApp {
         egui::TopBottomPanel::top("header_panel").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.heading("YTDownloader v7.4.3");
+                ui.heading("YTDownloader v7.5.0");
                 ui.add_space(10.0);
 
                 let yt_color = if self.ytdlp_ok {
@@ -955,6 +967,15 @@ impl eframe::App for YtDownloaderApp {
                 ui.add_space(8.0);
                 ui.checkbox(&mut self.continue_dl, "斷線續傳");
                 ui.checkbox(&mut self.ignore_errors, "略過清單錯誤影片");
+                ui.checkbox(&mut self.concurrent_downloads, "啟用並行下載");
+                if self.concurrent_downloads {
+                    ui.label("最大並行數:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.max_concurrent)
+                            .range(2..=5)
+                            .speed(0.2),
+                    );
+                }
             });
 
             if self.naming_preset == NamingRulePreset::Custom {
@@ -1006,16 +1027,24 @@ impl eframe::App for YtDownloaderApp {
                 if ui.add_enabled(can_download, btn).clicked() {
                     self.download_busy = true;
                     self.download_paused = false;
-                    self.active_pid = None;
+                    self.has_active_process = false;
+                    self.paused_flag.store(false, Ordering::SeqCst);
                     self.cancel_flag.store(false, Ordering::SeqCst);
                     self.download_progress = 0.0;
                     self.download_status = "準備下載...".to_string();
 
                     let cfg = self.build_current_config();
-                    start_download(cfg, self.cancel_flag.clone(), self.tx.clone());
+                    start_download(
+                        cfg,
+                        self.cancel_flag.clone(),
+                        self.paused_flag.clone(),
+                        self.active_pids.clone(),
+                        self.tx.clone(),
+                    );
                 }
 
-                let can_control = self.download_busy && self.active_pid.is_some();
+                let can_pause = self.download_busy && self.has_active_process;
+                let can_stop = self.download_busy;
                 let pause_label = if self.download_paused {
                     "繼續下載"
                 } else {
@@ -1023,39 +1052,42 @@ impl eframe::App for YtDownloaderApp {
                 };
                 if ui
                     .add_enabled(
-                        can_control,
+                        can_pause,
                         egui::Button::new(pause_label).min_size(egui::vec2(82.0, 32.0)),
                     )
+                    .on_hover_text("暫停／繼續所有進行中的下載任務")
                     .clicked()
                 {
-                    if let Some(pid) = self.active_pid {
-                        if self.download_paused {
-                            match resume_process(pid) {
-                                Ok(()) => {
-                                    self.download_paused = false;
-                                    self.download_status = "正在下載中...".to_string();
-                                    self.logs.push("[繼續] 已恢復下載任務。".to_string());
-                                }
-                                Err(e) => self.logs.push(format!("[錯誤] {e}")),
+                    if self.download_paused {
+                        self.paused_flag.store(false, Ordering::SeqCst);
+                        match resume_all_processes(&self.active_pids) {
+                            Ok(n) => {
+                                self.download_paused = false;
+                                self.download_status = "正在下載中...".to_string();
+                                self.logs
+                                    .push(format!("[繼續] 已恢復 {n} 個進行中的下載任務。"));
                             }
-                        } else {
-                            match suspend_process(pid) {
-                                Ok(()) => {
-                                    self.download_paused = true;
-                                    self.download_status = "已暫停".to_string();
-                                    self.logs.push("[暫停] 已暫停下載任務。".to_string());
-                                }
-                                Err(e) => self.logs.push(format!("[錯誤] {e}")),
+                            Err(e) => self.logs.push(format!("[錯誤] {e}")),
+                        }
+                    } else {
+                        self.paused_flag.store(true, Ordering::SeqCst);
+                        match suspend_all_processes(&self.active_pids) {
+                            Ok(n) => {
+                                self.download_paused = true;
+                                self.download_status = "已暫停".to_string();
+                                self.logs
+                                    .push(format!("[暫停] 已暫停 {n} 個進行中的下載任務。"));
                             }
+                            Err(e) => self.logs.push(format!("[錯誤] {e}")),
                         }
                     }
                 }
 
                 if ui
                     .add_enabled(
-                        can_control,
+                        can_stop,
                         egui::Button::new(
-                            egui::RichText::new("停止下載").color(if can_control {
+                            egui::RichText::new("停止下載").color(if can_stop {
                                 egui::Color32::from_rgb(220, 75, 75)
                             } else {
                                 ui.visuals().weak_text_color()
@@ -1063,20 +1095,22 @@ impl eframe::App for YtDownloaderApp {
                         )
                         .min_size(egui::vec2(82.0, 32.0)),
                     )
+                    .on_hover_text("停止所有進行中與排隊中的下載任務")
                     .clicked()
                 {
-                    if let Some(pid) = self.active_pid {
-                        self.cancel_flag.store(true, Ordering::SeqCst);
-                        match stop_process_tree(pid) {
-                            Ok(()) => {
-                                self.logs.push("[已停止] 使用者已手動中止下載任務".to_string());
-                                self.download_busy = false;
-                                self.download_paused = false;
-                                self.active_pid = None;
-                                self.download_status = "已停止".to_string();
-                            }
-                            Err(e) => self.logs.push(format!("[錯誤] {e}")),
+                    self.cancel_flag.store(true, Ordering::SeqCst);
+                    self.paused_flag.store(false, Ordering::SeqCst);
+                    match stop_all_processes(&self.active_pids) {
+                        Ok(n) => {
+                            self.logs.push(format!(
+                                "[已停止] 使用者已手動中止下載任務（已終止 {n} 個進行中行程）"
+                            ));
+                            self.download_busy = false;
+                            self.download_paused = false;
+                            self.has_active_process = false;
+                            self.download_status = "已停止".to_string();
                         }
+                        Err(e) => self.logs.push(format!("[錯誤] {e}")),
                     }
                 }
 
