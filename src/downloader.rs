@@ -410,6 +410,21 @@ impl NamingBlock {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamingBlockItem {
+    pub enabled: bool,
+    pub block: NamingBlock,
+}
+
+impl NamingBlockItem {
+    pub fn new(block: NamingBlock) -> Self {
+        Self {
+            enabled: true,
+            block,
+        }
+    }
+}
+
 pub fn sanitize_windows_text(input: &str) -> String {
     const ILLEGAL: [char; 9] = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
     input
@@ -418,26 +433,26 @@ pub fn sanitize_windows_text(input: &str) -> String {
         .collect()
 }
 
-pub fn default_modular_blocks() -> Vec<NamingBlock> {
+pub fn default_modular_blocks() -> Vec<NamingBlockItem> {
     vec![
-        NamingBlock::CustomText("EP".to_string()),
-        NamingBlock::NumberSeq {
+        NamingBlockItem::new(NamingBlock::CustomText("EP".to_string())),
+        NamingBlockItem::new(NamingBlock::NumberSeq {
             source: NumberSeqSource::Autonumber,
             digits: 3,
             zero_pad: true,
-        },
-        NamingBlock::CustomText("_".to_string()),
-        NamingBlock::Title,
-        NamingBlock::CustomText("_".to_string()),
-        NamingBlock::Date {
+        }),
+        NamingBlockItem::new(NamingBlock::CustomText("_".to_string())),
+        NamingBlockItem::new(NamingBlock::Title),
+        NamingBlockItem::new(NamingBlock::CustomText("_".to_string())),
+        NamingBlockItem::new(NamingBlock::Date {
             source: DateSource::UploadDate,
             format: DateFormat::DashYmd,
-        },
-        NamingBlock::CustomText("_".to_string()),
-        NamingBlock::Time {
+        }),
+        NamingBlockItem::new(NamingBlock::CustomText("_".to_string())),
+        NamingBlockItem::new(NamingBlock::Time {
             source: TimeSource::DownloadNow,
             format: TimeFormat::HhMmSsDash,
-        },
+        }),
     ]
 }
 
@@ -475,19 +490,20 @@ impl NamingRulePreset {
         }
     }
 
-    pub fn uses_autonumber(self, modular_blocks: &[NamingBlock]) -> bool {
+    pub fn uses_autonumber(self, modular_blocks: &[NamingBlockItem]) -> bool {
         match self {
             NamingRulePreset::Autonumber4
             | NamingRulePreset::Autonumber3
             | NamingRulePreset::Autonumber2 => true,
-            NamingRulePreset::Custom => modular_blocks.iter().any(|b| {
-                matches!(
-                    b,
-                    NamingBlock::NumberSeq {
-                        source: NumberSeqSource::Autonumber,
-                        ..
-                    }
-                )
+            NamingRulePreset::Custom => modular_blocks.iter().any(|item| {
+                item.enabled
+                    && matches!(
+                        item.block,
+                        NamingBlock::NumberSeq {
+                            source: NumberSeqSource::Autonumber,
+                            ..
+                        }
+                    )
             }),
             _ => false,
         }
@@ -519,7 +535,7 @@ pub struct DownloadConfig {
     pub cookie_source: CookieSource,
     pub custom_cookie_file: Option<PathBuf>,
     pub naming_preset: NamingRulePreset,
-    pub modular_blocks: Vec<NamingBlock>,
+    pub modular_blocks: Vec<NamingBlockItem>,
     pub autonumber_start: u32,
     pub continue_dl: bool,
     pub ignore_errors: bool,
@@ -536,8 +552,12 @@ fn parse_progress_percentage(line: &str) -> Option<f32> {
     Some((val / 100.0).clamp(0.0, 1.0))
 }
 
-pub fn compile_modular_template(blocks: &[NamingBlock]) -> String {
-    let body: String = blocks.iter().map(|b| b.to_ytdlp_fragment()).collect();
+pub fn compile_modular_template(items: &[NamingBlockItem]) -> String {
+    let body: String = items
+        .iter()
+        .filter(|item| item.enabled)
+        .map(|item| item.block.to_ytdlp_fragment())
+        .collect();
     let trimmed = body.trim();
     if trimmed.is_empty() {
         "%(title)s.%(ext)s".to_string()
@@ -586,7 +606,8 @@ pub fn preview_filename(config: &DownloadConfig) -> String {
             let body: String = config
                 .modular_blocks
                 .iter()
-                .map(|b| b.to_preview_fragment(start))
+                .filter(|item| item.enabled)
+                .map(|item| item.block.to_preview_fragment(start))
                 .collect();
             let trimmed = body.trim();
             if trimmed.is_empty() {
@@ -927,14 +948,14 @@ mod tests {
 
         // Zero-padded 3 digits
         cfg.modular_blocks = vec![
-            NamingBlock::CustomText("EP".to_string()),
-            NamingBlock::NumberSeq {
+            NamingBlockItem::new(NamingBlock::CustomText("EP".to_string())),
+            NamingBlockItem::new(NamingBlock::NumberSeq {
                 source: NumberSeqSource::Autonumber,
                 digits: 3,
                 zero_pad: true,
-            },
-            NamingBlock::CustomText("_".to_string()),
-            NamingBlock::Title,
+            }),
+            NamingBlockItem::new(NamingBlock::CustomText("_".to_string())),
+            NamingBlockItem::new(NamingBlock::Title),
         ];
         assert_eq!(
             compile_modular_template(&cfg.modular_blocks),
@@ -943,7 +964,7 @@ mod tests {
         assert_eq!(preview_filename(&cfg), "EP005_影片標題.mp3");
 
         // Unpadded autonumber -> %(autonumber)d -> 5
-        cfg.modular_blocks[1] = NamingBlock::NumberSeq {
+        cfg.modular_blocks[1].block = NamingBlock::NumberSeq {
             source: NumberSeqSource::Autonumber,
             digits: 3,
             zero_pad: false,
@@ -977,24 +998,24 @@ mod tests {
         let mut cfg = sample_config();
         cfg.naming_preset = NamingRulePreset::Custom;
         cfg.modular_blocks = vec![
-            NamingBlock::CustomText("EP/\\:*?\"<>|".to_string()),
-            NamingBlock::NumberSeq {
+            NamingBlockItem::new(NamingBlock::CustomText("EP/\\:*?\"<>|".to_string())),
+            NamingBlockItem::new(NamingBlock::NumberSeq {
                 source: NumberSeqSource::Autonumber,
                 digits: 3,
                 zero_pad: true,
-            },
-            NamingBlock::CustomText("_".to_string()),
-            NamingBlock::Title,
-            NamingBlock::CustomText("_".to_string()),
-            NamingBlock::Date {
+            }),
+            NamingBlockItem::new(NamingBlock::CustomText("_".to_string())),
+            NamingBlockItem::new(NamingBlock::Title),
+            NamingBlockItem::new(NamingBlock::CustomText("_".to_string())),
+            NamingBlockItem::new(NamingBlock::Date {
                 source: DateSource::UploadDate,
                 format: DateFormat::SlashYmd,
-            },
-            NamingBlock::CustomText("_".to_string()),
-            NamingBlock::Time {
+            }),
+            NamingBlockItem::new(NamingBlock::CustomText("_".to_string())),
+            NamingBlockItem::new(NamingBlock::Time {
                 source: TimeSource::DownloadNow,
                 format: TimeFormat::HhMmSsDash,
-            },
+            }),
         ];
 
         assert_eq!(
@@ -1008,17 +1029,17 @@ mod tests {
 
         // Reorder: move Date to front and swap time format to HHMM
         cfg.modular_blocks = vec![
-            NamingBlock::Date {
+            NamingBlockItem::new(NamingBlock::Date {
                 source: DateSource::DownloadToday,
                 format: DateFormat::CompactShortYmd,
-            },
-            NamingBlock::CustomText("-".to_string()),
-            NamingBlock::Time {
+            }),
+            NamingBlockItem::new(NamingBlock::CustomText("-".to_string())),
+            NamingBlockItem::new(NamingBlock::Time {
                 source: TimeSource::VideoTimestamp,
                 format: TimeFormat::HhMmCompact,
-            },
-            NamingBlock::CustomText("_".to_string()),
-            NamingBlock::Title,
+            }),
+            NamingBlockItem::new(NamingBlock::CustomText("_".to_string())),
+            NamingBlockItem::new(NamingBlock::Title),
         ];
         assert_eq!(
             compile_modular_template(&cfg.modular_blocks),
@@ -1062,5 +1083,49 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--merge-output-format", "mov"]));
         assert!(args.windows(2).any(|w| w == ["--remux-video", "mov"]));
         assert!(!args.contains(&"--embed-thumbnail".to_string()));
+    }
+
+    #[test]
+    fn test_modular_enable_disable_and_all_disabled_fallback() {
+        let mut cfg = sample_config();
+        cfg.naming_preset = NamingRulePreset::Custom;
+        cfg.modular_blocks = vec![
+            NamingBlockItem::new(NamingBlock::CustomText("EP".to_string())),
+            NamingBlockItem::new(NamingBlock::NumberSeq {
+                source: NumberSeqSource::Autonumber,
+                digits: 3,
+                zero_pad: true,
+            }),
+            NamingBlockItem::new(NamingBlock::CustomText("_".to_string())),
+            NamingBlockItem::new(NamingBlock::Title),
+        ];
+
+        // Disable EP and NumberSeq -> only "_影片標題.mp3"
+        cfg.modular_blocks[0].enabled = false;
+        cfg.modular_blocks[1].enabled = false;
+        assert_eq!(
+            compile_modular_template(&cfg.modular_blocks),
+            "_%(title)s.%(ext)s"
+        );
+        assert_eq!(preview_filename(&cfg), "_影片標題.mp3");
+        assert!(!cfg.naming_preset.uses_autonumber(&cfg.modular_blocks));
+
+        // Disable all -> fallback to %(title)s.%(ext)s
+        cfg.modular_blocks[2].enabled = false;
+        cfg.modular_blocks[3].enabled = false;
+        assert_eq!(
+            compile_modular_template(&cfg.modular_blocks),
+            "%(title)s.%(ext)s"
+        );
+        assert_eq!(preview_filename(&cfg), "影片標題.mp3");
+
+        // Re-enable EP and Title -> "EP影片標題.mp3"
+        cfg.modular_blocks[0].enabled = true;
+        cfg.modular_blocks[3].enabled = true;
+        assert_eq!(
+            compile_modular_template(&cfg.modular_blocks),
+            "EP%(title)s.%(ext)s"
+        );
+        assert_eq!(preview_filename(&cfg), "EP影片標題.mp3");
     }
 }

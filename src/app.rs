@@ -8,8 +8,8 @@ use eframe::egui;
 use crate::downloader::{
     compile_modular_template, default_modular_blocks, preview_filename, sanitize_windows_text,
     start_download, AudioFormat, AudioQuality, CookieSource, DateFormat, DateSource,
-    DownloadConfig, DownloadMode, NamingBlock, NamingRulePreset, NumberSeqSource, TimeFormat,
-    TimeSource, VideoContainer, VideoResolution,
+    DownloadConfig, DownloadMode, NamingBlock, NamingBlockItem, NamingRulePreset,
+    NumberSeqSource, TimeFormat, TimeSource, VideoContainer, VideoResolution,
 };
 use crate::env_setup::{
     check_env, create_desktop_shortcut, default_download_dir, get_base_dir,
@@ -75,7 +75,7 @@ pub struct YtDownloaderApp {
     cookie_source: CookieSource,
     custom_cookie_file: Option<PathBuf>,
     naming_preset: NamingRulePreset,
-    modular_blocks: Vec<NamingBlock>,
+    modular_blocks: Vec<NamingBlockItem>,
     modular_editor_open: bool,
     autonumber_start: u32,
     continue_dl: bool,
@@ -318,30 +318,38 @@ impl YtDownloaderApp {
                 // Add module buttons row
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("+ 編號序號").clicked() {
-                        self.modular_blocks.push(NamingBlock::NumberSeq {
-                            source: NumberSeqSource::Autonumber,
-                            digits: 3,
-                            zero_pad: true,
-                        });
+                        self.modular_blocks.push(NamingBlockItem::new(
+                            NamingBlock::NumberSeq {
+                                source: NumberSeqSource::Autonumber,
+                                digits: 3,
+                                zero_pad: true,
+                            },
+                        ));
                     }
                     if ui.button("+ 日期").clicked() {
-                        self.modular_blocks.push(NamingBlock::Date {
-                            source: DateSource::UploadDate,
-                            format: DateFormat::DashYmd,
-                        });
+                        self.modular_blocks.push(NamingBlockItem::new(
+                            NamingBlock::Date {
+                                source: DateSource::UploadDate,
+                                format: DateFormat::DashYmd,
+                            },
+                        ));
                     }
                     if ui.button("+ 時間").clicked() {
-                        self.modular_blocks.push(NamingBlock::Time {
-                            source: TimeSource::DownloadNow,
-                            format: TimeFormat::HhMmSsDash,
-                        });
+                        self.modular_blocks.push(NamingBlockItem::new(
+                            NamingBlock::Time {
+                                source: TimeSource::DownloadNow,
+                                format: TimeFormat::HhMmSsDash,
+                            },
+                        ));
                     }
                     if ui.button("+ 影片標題").clicked() {
-                        self.modular_blocks.push(NamingBlock::Title);
+                        self.modular_blocks
+                            .push(NamingBlockItem::new(NamingBlock::Title));
                     }
                     if ui.button("+ 自訂文字").clicked() {
-                        self.modular_blocks
-                            .push(NamingBlock::CustomText("_".to_string()));
+                        self.modular_blocks.push(NamingBlockItem::new(
+                            NamingBlock::CustomText("_".to_string()),
+                        ));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("重設預設範例").clicked() {
@@ -372,9 +380,13 @@ impl YtDownloaderApp {
                             );
                         }
 
-                        for (idx, block) in self.modular_blocks.iter_mut().enumerate() {
+                        for (idx, item) in self.modular_blocks.iter_mut().enumerate() {
                             egui::Frame::group(ui.style()).show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
+                                    // Enable/Disable checkbox at far left
+                                    ui.checkbox(&mut item.enabled, "")
+                                        .on_hover_text("啟用 / 停用此模組");
+
                                     // Order & delete buttons
                                     if ui
                                         .add_enabled(idx > 0, egui::Button::new("▲"))
@@ -390,18 +402,35 @@ impl YtDownloaderApp {
                                     {
                                         move_down_idx = Some(idx);
                                     }
-                                    if ui.button("✕").on_hover_text("移除").clicked() {
+                                    if ui
+                                        .button(
+                                            egui::RichText::new("X")
+                                                .color(egui::Color32::from_rgb(220, 75, 75))
+                                                .strong(),
+                                        )
+                                        .on_hover_text("移除此模組")
+                                        .clicked()
+                                    {
                                         remove_idx = Some(idx);
                                     }
 
                                     ui.add_space(4.0);
-                                    ui.label(
-                                        egui::RichText::new(format!("#{} [{}]", idx + 1, block.kind_name()))
-                                            .strong(),
+                                    let title_text = format!(
+                                        "#{} [{}]",
+                                        idx + 1,
+                                        item.block.kind_name()
                                     );
+                                    if item.enabled {
+                                        ui.label(egui::RichText::new(title_text).strong());
+                                    } else {
+                                        ui.label(
+                                            egui::RichText::new(format!("{title_text} (已停用)"))
+                                                .weak(),
+                                        );
+                                    }
                                     ui.add_space(6.0);
 
-                                    match block {
+                                    ui.add_enabled_ui(item.enabled, |ui| match &mut item.block {
                                         NamingBlock::NumberSeq {
                                             source,
                                             digits,
@@ -520,7 +549,7 @@ impl YtDownloaderApp {
                                                 "自動過濾非法字元",
                                             );
                                         }
-                                    }
+                                    });
                                 });
                             });
                             ui.add_space(3.0);
@@ -582,7 +611,7 @@ impl eframe::App for YtDownloaderApp {
         egui::TopBottomPanel::top("header_panel").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.heading("YTDownloader v7.4");
+                ui.heading("YTDownloader v7.4.1");
                 ui.add_space(10.0);
 
                 let yt_color = if self.ytdlp_ok {
