@@ -67,13 +67,18 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Wgpu,
-        vsync: true,
+        vsync: false,
         centered: true,
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            present_mode: eframe::egui_wgpu::wgpu::PresentMode::AutoNoVsync,
+            desired_maximum_frame_latency: Some(1),
+            ..Default::default()
+        },
         ..Default::default()
     };
 
     eframe::run_native(
-        "YTDownloader v7.3",
+        "YTDownloader v7.4",
         options,
         Box::new(|cc| {
             cc.egui_ctx

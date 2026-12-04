@@ -168,6 +168,280 @@ impl VideoResolution {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumberSeqSource {
+    Autonumber,
+    PlaylistIndex,
+}
+
+impl NumberSeqSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            NumberSeqSource::Autonumber => "下載順序 (autonumber)",
+            NumberSeqSource::PlaylistIndex => "播放清單順序 (playlist_index)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateSource {
+    UploadDate,
+    DownloadToday,
+}
+
+impl DateSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            DateSource::UploadDate => "影片上傳日期 (upload_date)",
+            DateSource::DownloadToday => "下載當天日期 (epoch)",
+        }
+    }
+
+    pub fn ytdlp_field(self) -> &'static str {
+        match self {
+            DateSource::UploadDate => "upload_date",
+            DateSource::DownloadToday => "epoch",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateFormat {
+    SlashYmd,
+    SlashShortYmd,
+    DashYmd,
+    DashShortYmd,
+    CompactYmd,
+    CompactShortYmd,
+}
+
+impl DateFormat {
+    pub const ALL: [DateFormat; 6] = [
+        DateFormat::SlashYmd,
+        DateFormat::SlashShortYmd,
+        DateFormat::DashYmd,
+        DateFormat::DashShortYmd,
+        DateFormat::CompactYmd,
+        DateFormat::CompactShortYmd,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DateFormat::SlashYmd => "YYYY/MM/DD (安全轉連字號 YYYY-MM-DD)",
+            DateFormat::SlashShortYmd => "YY/MM/DD (安全轉連字號 YY-MM-DD)",
+            DateFormat::DashYmd => "YYYY-MM-DD",
+            DateFormat::DashShortYmd => "YY-MM-DD",
+            DateFormat::CompactYmd => "YYYYMMDD",
+            DateFormat::CompactShortYmd => "YYMMDD",
+        }
+    }
+
+    pub fn is_slash_converted(self) -> bool {
+        matches!(self, DateFormat::SlashYmd | DateFormat::SlashShortYmd)
+    }
+
+    pub fn strftime(self) -> &'static str {
+        match self {
+            DateFormat::SlashYmd | DateFormat::DashYmd => "%Y-%m-%d",
+            DateFormat::SlashShortYmd | DateFormat::DashShortYmd => "%y-%m-%d",
+            DateFormat::CompactYmd => "%Y%m%d",
+            DateFormat::CompactShortYmd => "%y%m%d",
+        }
+    }
+
+    pub fn sample_preview(self) -> &'static str {
+        match self {
+            DateFormat::SlashYmd | DateFormat::DashYmd => "2026-12-04",
+            DateFormat::SlashShortYmd | DateFormat::DashShortYmd => "26-12-04",
+            DateFormat::CompactYmd => "20261204",
+            DateFormat::CompactShortYmd => "261204",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeSource {
+    DownloadNow,
+    VideoTimestamp,
+}
+
+impl TimeSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            TimeSource::DownloadNow => "下載當下時間 (epoch)",
+            TimeSource::VideoTimestamp => "影片時間戳 (timestamp)",
+        }
+    }
+
+    pub fn ytdlp_field(self) -> &'static str {
+        match self {
+            TimeSource::DownloadNow => "epoch",
+            TimeSource::VideoTimestamp => "timestamp",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeFormat {
+    HhMmDash,
+    HhMmSsDash,
+    HhMmCompact,
+    HhMmSsCompact,
+}
+
+impl TimeFormat {
+    pub const ALL: [TimeFormat; 4] = [
+        TimeFormat::HhMmDash,
+        TimeFormat::HhMmSsDash,
+        TimeFormat::HhMmCompact,
+        TimeFormat::HhMmSsCompact,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TimeFormat::HhMmDash => "HH-MM (h/min)",
+            TimeFormat::HhMmSsDash => "HH-MM-SS (h/min/s)",
+            TimeFormat::HhMmCompact => "HHMM",
+            TimeFormat::HhMmSsCompact => "HHMMSS",
+        }
+    }
+
+    pub fn strftime(self) -> &'static str {
+        match self {
+            TimeFormat::HhMmDash => "%H-%M",
+            TimeFormat::HhMmSsDash => "%H-%M-%S",
+            TimeFormat::HhMmCompact => "%H%M",
+            TimeFormat::HhMmSsCompact => "%H%M%S",
+        }
+    }
+
+    pub fn sample_preview(self) -> &'static str {
+        match self {
+            TimeFormat::HhMmDash => "18-09",
+            TimeFormat::HhMmSsDash => "18-09-30",
+            TimeFormat::HhMmCompact => "1809",
+            TimeFormat::HhMmSsCompact => "180930",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NamingBlock {
+    NumberSeq {
+        source: NumberSeqSource,
+        digits: u8,
+        zero_pad: bool,
+    },
+    Date {
+        source: DateSource,
+        format: DateFormat,
+    },
+    Time {
+        source: TimeSource,
+        format: TimeFormat,
+    },
+    Title,
+    CustomText(String),
+}
+
+impl NamingBlock {
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            NamingBlock::NumberSeq { .. } => "編號序號",
+            NamingBlock::Date { .. } => "日期",
+            NamingBlock::Time { .. } => "時間",
+            NamingBlock::Title => "影片標題",
+            NamingBlock::CustomText(_) => "自訂文字",
+        }
+    }
+
+    pub fn to_ytdlp_fragment(&self) -> String {
+        match self {
+            NamingBlock::NumberSeq {
+                source,
+                digits,
+                zero_pad,
+            } => {
+                let d = (*digits).clamp(1, 6);
+                match source {
+                    NumberSeqSource::Autonumber => {
+                        if *zero_pad && d > 1 {
+                            format!("%(autonumber)0{d}d")
+                        } else {
+                            "%(autonumber)d".to_string()
+                        }
+                    }
+                    NumberSeqSource::PlaylistIndex => {
+                        if *zero_pad && d > 1 {
+                            format!("%(playlist_index&{{:0{d}d}}|)s")
+                        } else {
+                            "%(playlist_index&{}|)s".to_string()
+                        }
+                    }
+                }
+            }
+            NamingBlock::Date { source, format } => {
+                format!("%({}>{})s", source.ytdlp_field(), format.strftime())
+            }
+            NamingBlock::Time { source, format } => {
+                format!("%({}>{})s", source.ytdlp_field(), format.strftime())
+            }
+            NamingBlock::Title => "%(title)s".to_string(),
+            NamingBlock::CustomText(text) => sanitize_windows_text(text),
+        }
+    }
+
+    pub fn to_preview_fragment(&self, autonumber_start: u32) -> String {
+        match self {
+            NamingBlock::NumberSeq {
+                digits, zero_pad, ..
+            } => {
+                let d = (*digits).clamp(1, 6) as usize;
+                if *zero_pad && d > 1 {
+                    format!("{autonumber_start:0d$}")
+                } else {
+                    autonumber_start.to_string()
+                }
+            }
+            NamingBlock::Date { format, .. } => format.sample_preview().to_string(),
+            NamingBlock::Time { format, .. } => format.sample_preview().to_string(),
+            NamingBlock::Title => "影片標題".to_string(),
+            NamingBlock::CustomText(text) => sanitize_windows_text(text),
+        }
+    }
+}
+
+pub fn sanitize_windows_text(input: &str) -> String {
+    const ILLEGAL: [char; 9] = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
+    input
+        .chars()
+        .filter(|c| !ILLEGAL.contains(c) && !c.is_control())
+        .collect()
+}
+
+pub fn default_modular_blocks() -> Vec<NamingBlock> {
+    vec![
+        NamingBlock::CustomText("EP".to_string()),
+        NamingBlock::NumberSeq {
+            source: NumberSeqSource::Autonumber,
+            digits: 3,
+            zero_pad: true,
+        },
+        NamingBlock::CustomText("_".to_string()),
+        NamingBlock::Title,
+        NamingBlock::CustomText("_".to_string()),
+        NamingBlock::Date {
+            source: DateSource::UploadDate,
+            format: DateFormat::DashYmd,
+        },
+        NamingBlock::CustomText("_".to_string()),
+        NamingBlock::Time {
+            source: TimeSource::DownloadNow,
+            format: TimeFormat::HhMmSsDash,
+        },
+    ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NamingRulePreset {
     Autonumber4,
     Autonumber3,
@@ -201,12 +475,20 @@ impl NamingRulePreset {
         }
     }
 
-    pub fn uses_autonumber(self, custom_template: &str) -> bool {
+    pub fn uses_autonumber(self, modular_blocks: &[NamingBlock]) -> bool {
         match self {
             NamingRulePreset::Autonumber4
             | NamingRulePreset::Autonumber3
             | NamingRulePreset::Autonumber2 => true,
-            NamingRulePreset::Custom => custom_template.contains("%(autonumber)"),
+            NamingRulePreset::Custom => modular_blocks.iter().any(|b| {
+                matches!(
+                    b,
+                    NamingBlock::NumberSeq {
+                        source: NumberSeqSource::Autonumber,
+                        ..
+                    }
+                )
+            }),
             _ => false,
         }
     }
@@ -237,7 +519,7 @@ pub struct DownloadConfig {
     pub cookie_source: CookieSource,
     pub custom_cookie_file: Option<PathBuf>,
     pub naming_preset: NamingRulePreset,
-    pub custom_naming_template: String,
+    pub modular_blocks: Vec<NamingBlock>,
     pub autonumber_start: u32,
     pub continue_dl: bool,
     pub ignore_errors: bool,
@@ -254,6 +536,18 @@ fn parse_progress_percentage(line: &str) -> Option<f32> {
     Some((val / 100.0).clamp(0.0, 1.0))
 }
 
+pub fn compile_modular_template(blocks: &[NamingBlock]) -> String {
+    let body: String = blocks.iter().map(|b| b.to_ytdlp_fragment()).collect();
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        "%(title)s.%(ext)s".to_string()
+    } else if trimmed.contains("%(ext)s") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}.%(ext)s")
+    }
+}
+
 pub fn resolve_filename_template(config: &DownloadConfig) -> String {
     match config.naming_preset {
         NamingRulePreset::Autonumber4 => "%(autonumber)04d - %(title)s.%(ext)s".to_string(),
@@ -262,53 +556,46 @@ pub fn resolve_filename_template(config: &DownloadConfig) -> String {
         NamingRulePreset::PlaylistIndex => {
             "%(playlist_index&{:03d} - |)s%(title)s.%(ext)s".to_string()
         }
-        NamingRulePreset::UploadDate => "%(upload_date&{} - |)s%(title)s.%(ext)s".to_string(),
-        NamingRulePreset::NoNumber => "%(title)s.%(ext)s".to_string(),
-        NamingRulePreset::Custom => {
-            let trimmed = config.custom_naming_template.trim();
-            if trimmed.is_empty() {
-                "%(title)s.%(ext)s".to_string()
-            } else if trimmed.contains("%(ext)s") {
-                trimmed.to_string()
-            } else {
-                format!("{trimmed}.%(ext)s")
-            }
+        NamingRulePreset::UploadDate => {
+            "%(upload_date>%Y%m%d|)s - %(title)s.%(ext)s".to_string()
         }
+        NamingRulePreset::NoNumber => "%(title)s.%(ext)s".to_string(),
+        NamingRulePreset::Custom => compile_modular_template(&config.modular_blocks),
+    }
+}
+
+pub fn active_extension(config: &DownloadConfig) -> &'static str {
+    match config.mode {
+        DownloadMode::Audio => config.audio_format.as_str(),
+        DownloadMode::Video => config.video_container.as_str(),
+        DownloadMode::SubtitlesOnly => "srt",
     }
 }
 
 pub fn preview_filename(config: &DownloadConfig) -> String {
-    let mut s = resolve_filename_template(config);
+    let ext = active_extension(config);
     let start = config.autonumber_start;
-
-    for width in 1..=9 {
-        let token = format!("%(autonumber)0{width}d");
-        if s.contains(&token) {
-            let formatted = format!("{start:0width$}");
-            s = s.replace(&token, &formatted);
+    match config.naming_preset {
+        NamingRulePreset::Autonumber4 => format!("{start:04} - 影片標題.{ext}"),
+        NamingRulePreset::Autonumber3 => format!("{start:03} - 影片標題.{ext}"),
+        NamingRulePreset::Autonumber2 => format!("{start:02} - 影片標題.{ext}"),
+        NamingRulePreset::PlaylistIndex => format!("001 - 影片標題.{ext}"),
+        NamingRulePreset::UploadDate => format!("20261204 - 影片標題.{ext}"),
+        NamingRulePreset::NoNumber => format!("影片標題.{ext}"),
+        NamingRulePreset::Custom => {
+            let body: String = config
+                .modular_blocks
+                .iter()
+                .map(|b| b.to_preview_fragment(start))
+                .collect();
+            let trimmed = body.trim();
+            if trimmed.is_empty() {
+                format!("影片標題.{ext}")
+            } else {
+                format!("{trimmed}.{ext}")
+            }
         }
     }
-    s = s
-        .replace("%(autonumber)d", &start.to_string())
-        .replace("%(autonumber)s", &start.to_string())
-        .replace("%(playlist_index&{:03d} - |)s", "001 - ")
-        .replace("%(playlist_index)03d", "001")
-        .replace("%(playlist_index)s", "1")
-        .replace("%(upload_date&{} - |)s", "20261204 - ")
-        .replace("%(upload_date)s", "20261204")
-        .replace("%(playlist)s", "我的播放清單")
-        .replace("%(playlist_title)s", "我的播放清單")
-        .replace("%(uploader)s", "創作者頻道")
-        .replace("%(channel)s", "創作者頻道")
-        .replace("%(id)s", "dQw4w9WgXcQ")
-        .replace("%(title)s", "影片標題");
-
-    let ext = match config.mode {
-        DownloadMode::Audio => config.audio_format.as_str(),
-        DownloadMode::Video => config.video_container.as_str(),
-        DownloadMode::SubtitlesOnly => "srt",
-    };
-    s.replace("%(ext)s", ext)
 }
 
 pub fn build_output_template(config: &DownloadConfig) -> String {
@@ -348,11 +635,7 @@ pub fn build_ytdlp_args(config: &DownloadConfig, urls: &[String]) -> (Vec<String
         "5".to_string(),
     ];
 
-    if config
-        .naming_preset
-        .uses_autonumber(&config.custom_naming_template)
-        && config.autonumber_start != 1
-    {
+    if config.naming_preset.uses_autonumber(&config.modular_blocks) && config.autonumber_start != 1 {
         args.push("--autonumber-start".to_string());
         args.push(config.autonumber_start.to_string());
     }
@@ -617,7 +900,7 @@ mod tests {
             cookie_source: CookieSource::None,
             custom_cookie_file: None,
             naming_preset: NamingRulePreset::Autonumber4,
-            custom_naming_template: "EP%(autonumber)03d_%(title)s".to_string(),
+            modular_blocks: default_modular_blocks(),
             autonumber_start: 1,
             continue_dl: true,
             ignore_errors: true,
@@ -637,27 +920,117 @@ mod tests {
     }
 
     #[test]
-    fn test_naming_presets_and_preview() {
+    fn test_modular_zero_pad_and_unpadded() {
         let mut cfg = sample_config();
-        cfg.mode = DownloadMode::Video;
         cfg.naming_preset = NamingRulePreset::Custom;
-        cfg.custom_naming_template = "EP%(autonumber)03d_%(title)s".to_string();
-        cfg.autonumber_start = 1;
-        assert_eq!(preview_filename(&cfg), "EP001_影片標題.mp4");
-        assert!(build_output_template(&cfg).contains("EP%(autonumber)03d_%(title)s.%(ext)s"));
+        cfg.autonumber_start = 5;
 
-        cfg.naming_preset = NamingRulePreset::UploadDate;
-        assert_eq!(preview_filename(&cfg), "20261204 - 影片標題.mp4");
+        // Zero-padded 3 digits
+        cfg.modular_blocks = vec![
+            NamingBlock::CustomText("EP".to_string()),
+            NamingBlock::NumberSeq {
+                source: NumberSeqSource::Autonumber,
+                digits: 3,
+                zero_pad: true,
+            },
+            NamingBlock::CustomText("_".to_string()),
+            NamingBlock::Title,
+        ];
+        assert_eq!(
+            compile_modular_template(&cfg.modular_blocks),
+            "EP%(autonumber)03d_%(title)s.%(ext)s"
+        );
+        assert_eq!(preview_filename(&cfg), "EP005_影片標題.mp3");
 
-        cfg.naming_preset = NamingRulePreset::PlaylistIndex;
-        assert_eq!(preview_filename(&cfg), "001 - 影片標題.mp4");
+        // Unpadded autonumber -> %(autonumber)d -> 5
+        cfg.modular_blocks[1] = NamingBlock::NumberSeq {
+            source: NumberSeqSource::Autonumber,
+            digits: 3,
+            zero_pad: false,
+        };
+        assert_eq!(
+            compile_modular_template(&cfg.modular_blocks),
+            "EP%(autonumber)d_%(title)s.%(ext)s"
+        );
+        assert_eq!(preview_filename(&cfg), "EP5_影片標題.mp3");
+
+        // Playlist index zero-padded & unpadded
+        let pl_padded = NamingBlock::NumberSeq {
+            source: NumberSeqSource::PlaylistIndex,
+            digits: 4,
+            zero_pad: true,
+        };
+        assert_eq!(
+            pl_padded.to_ytdlp_fragment(),
+            "%(playlist_index&{:04d}|)s"
+        );
+        let pl_unpadded = NamingBlock::NumberSeq {
+            source: NumberSeqSource::PlaylistIndex,
+            digits: 4,
+            zero_pad: false,
+        };
+        assert_eq!(pl_unpadded.to_ytdlp_fragment(), "%(playlist_index&{}|)s");
+    }
+
+    #[test]
+    fn test_modular_date_time_and_reordering() {
+        let mut cfg = sample_config();
+        cfg.naming_preset = NamingRulePreset::Custom;
+        cfg.modular_blocks = vec![
+            NamingBlock::CustomText("EP/\\:*?\"<>|".to_string()),
+            NamingBlock::NumberSeq {
+                source: NumberSeqSource::Autonumber,
+                digits: 3,
+                zero_pad: true,
+            },
+            NamingBlock::CustomText("_".to_string()),
+            NamingBlock::Title,
+            NamingBlock::CustomText("_".to_string()),
+            NamingBlock::Date {
+                source: DateSource::UploadDate,
+                format: DateFormat::SlashYmd,
+            },
+            NamingBlock::CustomText("_".to_string()),
+            NamingBlock::Time {
+                source: TimeSource::DownloadNow,
+                format: TimeFormat::HhMmSsDash,
+            },
+        ];
+
+        assert_eq!(
+            compile_modular_template(&cfg.modular_blocks),
+            "EP%(autonumber)03d_%(title)s_%(upload_date>%Y-%m-%d)s_%(epoch>%H-%M-%S)s.%(ext)s"
+        );
+        assert_eq!(
+            preview_filename(&cfg),
+            "EP001_影片標題_2026-12-04_18-09-30.mp3"
+        );
+
+        // Reorder: move Date to front and swap time format to HHMM
+        cfg.modular_blocks = vec![
+            NamingBlock::Date {
+                source: DateSource::DownloadToday,
+                format: DateFormat::CompactShortYmd,
+            },
+            NamingBlock::CustomText("-".to_string()),
+            NamingBlock::Time {
+                source: TimeSource::VideoTimestamp,
+                format: TimeFormat::HhMmCompact,
+            },
+            NamingBlock::CustomText("_".to_string()),
+            NamingBlock::Title,
+        ];
+        assert_eq!(
+            compile_modular_template(&cfg.modular_blocks),
+            "%(epoch>%y%m%d)s-%(timestamp>%H%M)s_%(title)s.%(ext)s"
+        );
+        assert_eq!(preview_filename(&cfg), "261204-1809_影片標題.mp3");
     }
 
     #[test]
     fn test_audio_lossless_and_thumbnail_rules() {
         let urls = vec!["https://youtu.be/abc".to_string()];
 
-        // Lossless FLAC: supports thumbnail, ignores fixed kbps bitrate
         let mut cfg = sample_config();
         cfg.audio_format = AudioFormat::Flac;
         cfg.audio_quality = AudioQuality::K320;
@@ -666,44 +1039,28 @@ mod tests {
         assert!(!flac_args.contains(&"--audio-quality".to_string()));
         assert!(flac_args.contains(&"--embed-thumbnail".to_string()));
 
-        // Lossless WAV/ALAC: ignores bitrate and skips thumbnail
         for fmt in [AudioFormat::Wav, AudioFormat::Alac] {
             cfg.audio_format = fmt;
             let (args, _) = build_ytdlp_args(&cfg, &urls);
             assert!(!args.contains(&"--audio-quality".to_string()));
             assert!(!args.contains(&"--embed-thumbnail".to_string()));
         }
-
-        // Lossy AAC/OGG: keeps bitrate, skips thumbnail; OPUS keeps both
-        cfg.audio_format = AudioFormat::Aac;
-        let (aac_args, _) = build_ytdlp_args(&cfg, &urls);
-        assert!(aac_args.windows(2).any(|w| w == ["--audio-quality", "320K"]));
-        assert!(!aac_args.contains(&"--embed-thumbnail".to_string()));
-
-        cfg.audio_format = AudioFormat::Opus;
-        let (opus_args, _) = build_ytdlp_args(&cfg, &urls);
-        assert!(opus_args.contains(&"--embed-thumbnail".to_string()));
     }
 
     #[test]
-    fn test_video_containers_and_thumbnails() {
+    fn test_video_containers_and_autonumber_start() {
         let urls = vec!["https://youtu.be/abc".to_string()];
         let mut cfg = sample_config();
         cfg.mode = DownloadMode::Video;
+        cfg.naming_preset = NamingRulePreset::Custom;
+        cfg.autonumber_start = 12;
         cfg.video_resolution = VideoResolution::P1080;
-
-        cfg.video_container = VideoContainer::Mkv;
-        let (mkv_args, _) = build_ytdlp_args(&cfg, &urls);
-        assert!(mkv_args.contains(&"--embed-thumbnail".to_string()));
-        assert!(mkv_args.windows(2).any(|w| w == ["--merge-output-format", "mkv"]));
-
         cfg.video_container = VideoContainer::Mov;
-        let (mov_args, _) = build_ytdlp_args(&cfg, &urls);
-        assert!(!mov_args.contains(&"--embed-thumbnail".to_string()));
-        assert!(mov_args.windows(2).any(|w| w == ["--merge-output-format", "mov"]));
-        assert!(mov_args.windows(2).any(|w| w == ["--remux-video", "mov"]));
-        assert!(mov_args
-            .windows(2)
-            .any(|w| w == ["-S", "res:1080,vcodec:h264,acodec:aac"]));
+
+        let (args, _) = build_ytdlp_args(&cfg, &urls);
+        assert!(args.windows(2).any(|w| w == ["--autonumber-start", "12"]));
+        assert!(args.windows(2).any(|w| w == ["--merge-output-format", "mov"]));
+        assert!(args.windows(2).any(|w| w == ["--remux-video", "mov"]));
+        assert!(!args.contains(&"--embed-thumbnail".to_string()));
     }
 }

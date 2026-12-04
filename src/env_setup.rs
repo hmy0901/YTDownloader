@@ -76,7 +76,7 @@ fn download_file_with_progress(
     });
 
     let resp = ureq::get(url)
-        .set("User-Agent", "YTDownloader/7.3")
+        .set("User-Agent", "YTDownloader/7.4")
         .call()
         .map_err(|e| format!("下載 {label} 失敗: {e}"))?;
 

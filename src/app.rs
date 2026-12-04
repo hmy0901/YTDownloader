@@ -6,8 +6,10 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::downloader::{
-    preview_filename, start_download, AudioFormat, AudioQuality, CookieSource, DownloadConfig,
-    DownloadMode, NamingRulePreset, VideoContainer, VideoResolution,
+    compile_modular_template, default_modular_blocks, preview_filename, sanitize_windows_text,
+    start_download, AudioFormat, AudioQuality, CookieSource, DateFormat, DateSource,
+    DownloadConfig, DownloadMode, NamingBlock, NamingRulePreset, NumberSeqSource, TimeFormat,
+    TimeSource, VideoContainer, VideoResolution,
 };
 use crate::env_setup::{
     check_env, create_desktop_shortcut, default_download_dir, get_base_dir,
@@ -58,6 +60,9 @@ pub struct YtDownloaderApp {
     last_applied_dark: Option<bool>,
     last_theme_check: Instant,
 
+    last_outer_rect: Option<egui::Rect>,
+    last_inner_rect: Option<egui::Rect>,
+
     urls_text: String,
     output_dir: PathBuf,
     custom_subfolder: String,
@@ -70,7 +75,8 @@ pub struct YtDownloaderApp {
     cookie_source: CookieSource,
     custom_cookie_file: Option<PathBuf>,
     naming_preset: NamingRulePreset,
-    custom_naming_template: String,
+    modular_blocks: Vec<NamingBlock>,
+    modular_editor_open: bool,
     autonumber_start: u32,
     continue_dl: bool,
     ignore_errors: bool,
@@ -103,6 +109,8 @@ impl YtDownloaderApp {
             theme_mode: ThemeMode::System,
             last_applied_dark: Some(initial_dark),
             last_theme_check: Instant::now(),
+            last_outer_rect: None,
+            last_inner_rect: None,
             urls_text: String::new(),
             output_dir: default_download_dir(),
             custom_subfolder: String::new(),
@@ -115,7 +123,8 @@ impl YtDownloaderApp {
             cookie_source: CookieSource::AutoLocal,
             custom_cookie_file: None,
             naming_preset: NamingRulePreset::Autonumber4,
-            custom_naming_template: "EP%(autonumber)03d_%(title)s".to_string(),
+            modular_blocks: default_modular_blocks(),
+            modular_editor_open: false,
             autonumber_start: 1,
             continue_dl: true,
             ignore_errors: true,
@@ -179,6 +188,24 @@ impl YtDownloaderApp {
             Self::apply_visuals_if_needed(ctx, self.last_applied_dark, target_dark);
     }
 
+    fn handle_high_refresh_motion(&mut self, ctx: &egui::Context) {
+        let (outer_rect, inner_rect, is_interacting) = ctx.input(|i| {
+            (
+                i.viewport().outer_rect,
+                i.viewport().inner_rect,
+                i.pointer.is_decidedly_dragging() || i.raw_scroll_delta != egui::Vec2::ZERO,
+            )
+        });
+        let rect_changed =
+            outer_rect != self.last_outer_rect || inner_rect != self.last_inner_rect;
+        self.last_outer_rect = outer_rect;
+        self.last_inner_rect = inner_rect;
+
+        if rect_changed || is_interacting {
+            ctx.request_repaint();
+        }
+    }
+
     fn trigger_env_init(&mut self) {
         if self.env_busy {
             return;
@@ -204,7 +231,7 @@ impl YtDownloaderApp {
             cookie_source: self.cookie_source,
             custom_cookie_file: self.custom_cookie_file.clone(),
             naming_preset: self.naming_preset,
-            custom_naming_template: self.custom_naming_template.clone(),
+            modular_blocks: self.modular_blocks.clone(),
             autonumber_start: self.autonumber_start,
             continue_dl: self.continue_dl,
             ignore_errors: self.ignore_errors,
@@ -268,17 +295,294 @@ impl YtDownloaderApp {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
+
+    fn show_modular_editor_window(&mut self, ctx: &egui::Context) {
+        let mut is_open = self.modular_editor_open;
+        let mut close_clicked = false;
+        let preview_snapshot = preview_filename(&self.build_current_config());
+        let template_snapshot = compile_modular_template(&self.modular_blocks);
+
+        egui::Window::new("模組化檔名與編號規則設定")
+            .open(&mut is_open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(640.0)
+            .default_height(480.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new("自由增減並排列積木模組順序，組合專屬於您的檔名與編號格式：")
+                        .strong(),
+                );
+                ui.add_space(6.0);
+
+                // Add module buttons row
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("+ 編號序號").clicked() {
+                        self.modular_blocks.push(NamingBlock::NumberSeq {
+                            source: NumberSeqSource::Autonumber,
+                            digits: 3,
+                            zero_pad: true,
+                        });
+                    }
+                    if ui.button("+ 日期").clicked() {
+                        self.modular_blocks.push(NamingBlock::Date {
+                            source: DateSource::UploadDate,
+                            format: DateFormat::DashYmd,
+                        });
+                    }
+                    if ui.button("+ 時間").clicked() {
+                        self.modular_blocks.push(NamingBlock::Time {
+                            source: TimeSource::DownloadNow,
+                            format: TimeFormat::HhMmSsDash,
+                        });
+                    }
+                    if ui.button("+ 影片標題").clicked() {
+                        self.modular_blocks.push(NamingBlock::Title);
+                    }
+                    if ui.button("+ 自訂文字").clicked() {
+                        self.modular_blocks
+                            .push(NamingBlock::CustomText("_".to_string()));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("重設預設範例").clicked() {
+                            self.modular_blocks = default_modular_blocks();
+                            self.autonumber_start = 1;
+                        }
+                    });
+                });
+
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+
+                // Reorderable module cards
+                let mut move_up_idx: Option<usize> = None;
+                let mut move_down_idx: Option<usize> = None;
+                let mut remove_idx: Option<usize> = None;
+                let total = self.modular_blocks.len();
+
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if total == 0 {
+                            ui.colored_label(
+                                ui.visuals().weak_text_color(),
+                                "目前沒有任何模組，請點擊上方「+」按鈕新增模組（空白將預設輸出影片標題）。",
+                            );
+                        }
+
+                        for (idx, block) in self.modular_blocks.iter_mut().enumerate() {
+                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    // Order & delete buttons
+                                    if ui
+                                        .add_enabled(idx > 0, egui::Button::new("▲"))
+                                        .on_hover_text("上移")
+                                        .clicked()
+                                    {
+                                        move_up_idx = Some(idx);
+                                    }
+                                    if ui
+                                        .add_enabled(idx + 1 < total, egui::Button::new("▼"))
+                                        .on_hover_text("下移")
+                                        .clicked()
+                                    {
+                                        move_down_idx = Some(idx);
+                                    }
+                                    if ui.button("✕").on_hover_text("移除").clicked() {
+                                        remove_idx = Some(idx);
+                                    }
+
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        egui::RichText::new(format!("#{} [{}]", idx + 1, block.kind_name()))
+                                            .strong(),
+                                    );
+                                    ui.add_space(6.0);
+
+                                    match block {
+                                        NamingBlock::NumberSeq {
+                                            source,
+                                            digits,
+                                            zero_pad,
+                                        } => {
+                                            egui::ComboBox::from_id_salt(("num_src", idx))
+                                                .selected_text(source.label())
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        source,
+                                                        NumberSeqSource::Autonumber,
+                                                        NumberSeqSource::Autonumber.label(),
+                                                    );
+                                                    ui.selectable_value(
+                                                        source,
+                                                        NumberSeqSource::PlaylistIndex,
+                                                        NumberSeqSource::PlaylistIndex.label(),
+                                                    );
+                                                });
+
+                                            ui.checkbox(zero_pad, "高位數補 0");
+
+                                            if *zero_pad {
+                                                ui.label("位數:");
+                                                ui.add(
+                                                    egui::DragValue::new(digits)
+                                                        .range(1..=6)
+                                                        .speed(0.2),
+                                                );
+                                            }
+
+                                            if *source == NumberSeqSource::Autonumber {
+                                                ui.label("起始編號:");
+                                                ui.add(
+                                                    egui::DragValue::new(&mut self.autonumber_start)
+                                                        .range(1..=9999)
+                                                        .speed(1),
+                                                );
+                                            }
+                                        }
+                                        NamingBlock::Date { source, format } => {
+                                            egui::ComboBox::from_id_salt(("date_src", idx))
+                                                .selected_text(source.label())
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        source,
+                                                        DateSource::UploadDate,
+                                                        DateSource::UploadDate.label(),
+                                                    );
+                                                    ui.selectable_value(
+                                                        source,
+                                                        DateSource::DownloadToday,
+                                                        DateSource::DownloadToday.label(),
+                                                    );
+                                                });
+
+                                            egui::ComboBox::from_id_salt(("date_fmt", idx))
+                                                .selected_text(format.label())
+                                                .show_ui(ui, |ui| {
+                                                    for f in DateFormat::ALL {
+                                                        ui.selectable_value(format, f, f.label());
+                                                    }
+                                                });
+
+                                            if format.is_slash_converted() {
+                                                ui.colored_label(
+                                                    ui.visuals().warn_fg_color,
+                                                    "Windows 檔名禁用 /，自動轉為 -",
+                                                );
+                                            }
+                                        }
+                                        NamingBlock::Time { source, format } => {
+                                            egui::ComboBox::from_id_salt(("time_src", idx))
+                                                .selected_text(source.label())
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        source,
+                                                        TimeSource::DownloadNow,
+                                                        TimeSource::DownloadNow.label(),
+                                                    );
+                                                    ui.selectable_value(
+                                                        source,
+                                                        TimeSource::VideoTimestamp,
+                                                        TimeSource::VideoTimestamp.label(),
+                                                    );
+                                                });
+
+                                            egui::ComboBox::from_id_salt(("time_fmt", idx))
+                                                .selected_text(format.label())
+                                                .show_ui(ui, |ui| {
+                                                    for f in TimeFormat::ALL {
+                                                        ui.selectable_value(format, f, f.label());
+                                                    }
+                                                });
+                                        }
+                                        NamingBlock::Title => {
+                                            ui.colored_label(
+                                                ui.visuals().weak_text_color(),
+                                                "插入影片原始標題 (%(title)s)",
+                                            );
+                                        }
+                                        NamingBlock::CustomText(text) => {
+                                            ui.label("文字:");
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(text)
+                                                        .desired_width(140.0)
+                                                        .hint_text("例如 EP、_、-、空格"),
+                                                )
+                                                .changed()
+                                            {
+                                                *text = sanitize_windows_text(text);
+                                            }
+                                            ui.colored_label(
+                                                ui.visuals().weak_text_color(),
+                                                "自動過濾非法字元",
+                                            );
+                                        }
+                                    }
+                                });
+                            });
+                            ui.add_space(3.0);
+                        }
+                    });
+
+                if let Some(i) = move_up_idx {
+                    self.modular_blocks.swap(i, i - 1);
+                } else if let Some(i) = move_down_idx {
+                    self.modular_blocks.swap(i, i + 1);
+                } else if let Some(i) = remove_idx {
+                    self.modular_blocks.remove(i);
+                }
+
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                ui.label(
+                    egui::RichText::new(format!("yt-dlp 模板：{template_snapshot}"))
+                        .monospace()
+                        .small()
+                        .weak(),
+                );
+                ui.label(
+                    egui::RichText::new(format!("即時預覽：{preview_snapshot}"))
+                        .strong()
+                        .color(ui.visuals().hyperlink_color),
+                );
+                ui.add_space(6.0);
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("套用並關閉").strong())
+                                .min_size(egui::vec2(110.0, 28.0)),
+                        )
+                        .clicked()
+                    {
+                        close_clicked = true;
+                    }
+                });
+            });
+
+        self.modular_editor_open = is_open && !close_clicked;
+    }
 }
 
 impl eframe::App for YtDownloaderApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.sync_theme(ctx);
+        self.handle_high_refresh_motion(ctx);
         self.poll_worker_messages(ctx);
+
+        if self.modular_editor_open {
+            self.show_modular_editor_window(ctx);
+        }
 
         egui::TopBottomPanel::top("header_panel").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.heading("YTDownloader v7.3");
+                ui.heading("YTDownloader v7.4");
                 ui.add_space(10.0);
 
                 let yt_color = if self.ytdlp_ok {
@@ -591,9 +895,8 @@ impl eframe::App for YtDownloaderApp {
                         }
                     });
 
-                if self
-                    .naming_preset
-                    .uses_autonumber(&self.custom_naming_template)
+                if self.naming_preset != NamingRulePreset::Custom
+                    && self.naming_preset.uses_autonumber(&self.modular_blocks)
                 {
                     ui.label("起始編號:");
                     ui.add(
@@ -609,27 +912,33 @@ impl eframe::App for YtDownloaderApp {
             });
 
             if self.naming_preset == NamingRulePreset::Custom {
-                ui.horizontal(|ui| {
-                    ui.label("編號/檔名規則:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.custom_naming_template)
-                            .desired_width(340.0)
-                            .hint_text("例如 EP%(autonumber)03d_%(title)s"),
-                    );
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("⚙ 設定編號規則...").strong())
+                                .min_size(egui::vec2(140.0, 26.0)),
+                        )
+                        .clicked()
+                    {
+                        self.modular_editor_open = true;
+                    }
                     ui.label(
-                        egui::RichText::new("可用變數: %(autonumber)03d, %(title)s, %(upload_date)s")
-                            .small()
-                            .weak(),
+                        egui::RichText::new(format!(
+                            "目前預覽：{}",
+                            preview_filename(&self.build_current_config())
+                        ))
+                        .small()
+                        .color(ui.visuals().hyperlink_color),
                     );
                 });
+            } else {
+                let preview = preview_filename(&self.build_current_config());
+                ui.label(
+                    egui::RichText::new(format!("預覽：{preview}"))
+                        .small()
+                        .color(ui.visuals().hyperlink_color),
+                );
             }
-
-            let preview = preview_filename(&self.build_current_config());
-            ui.label(
-                egui::RichText::new(format!("預覽：{preview}"))
-                    .small()
-                    .color(ui.visuals().hyperlink_color),
-            );
 
             ui.add_space(8.0);
 
