@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::downloader::{
-    start_download, AudioFormat, AudioQuality, CookieSource, DownloadConfig, DownloadMode,
-    VideoContainer, VideoResolution,
+    preview_filename, start_download, AudioFormat, AudioQuality, CookieSource, DownloadConfig,
+    DownloadMode, NamingRulePreset, VideoContainer, VideoResolution,
 };
 use crate::env_setup::{
     check_env, create_desktop_shortcut, default_download_dir, get_base_dir,
@@ -69,8 +69,8 @@ pub struct YtDownloaderApp {
     video_resolution: VideoResolution,
     cookie_source: CookieSource,
     custom_cookie_file: Option<PathBuf>,
-    auto_number: bool,
-    autonumber_digits: u8,
+    naming_preset: NamingRulePreset,
+    custom_naming_template: String,
     autonumber_start: u32,
     continue_dl: bool,
     ignore_errors: bool,
@@ -114,8 +114,8 @@ impl YtDownloaderApp {
             video_resolution: VideoResolution::Best,
             cookie_source: CookieSource::AutoLocal,
             custom_cookie_file: None,
-            auto_number: true,
-            autonumber_digits: 4,
+            naming_preset: NamingRulePreset::Autonumber4,
+            custom_naming_template: "EP%(autonumber)03d_%(title)s".to_string(),
             autonumber_start: 1,
             continue_dl: true,
             ignore_errors: true,
@@ -167,7 +167,6 @@ impl YtDownloaderApp {
             ThemeMode::Light => false,
             ThemeMode::Dark => true,
             ThemeMode::System => {
-                // Only query registry when focused or at most once every 2 seconds
                 if self.last_theme_check.elapsed() >= Duration::from_secs(2) {
                     self.last_theme_check = Instant::now();
                     Self::resolve_system_dark(ctx)
@@ -188,6 +187,28 @@ impl YtDownloaderApp {
         self.env_progress = 0.0;
         self.env_label = "正在檢查與下載必要元件...".to_string();
         initialize_environment(self.base_dir.clone(), self.tx.clone());
+    }
+
+    fn build_current_config(&self) -> DownloadConfig {
+        DownloadConfig {
+            base_dir: self.base_dir.clone(),
+            urls_text: self.urls_text.clone(),
+            output_dir: self.output_dir.clone(),
+            custom_subfolder: self.custom_subfolder.clone(),
+            mode: self.mode,
+            audio_format: self.audio_format,
+            audio_quality: self.audio_quality,
+            custom_bitrate: self.custom_bitrate.clone(),
+            video_container: self.video_container,
+            video_resolution: self.video_resolution,
+            cookie_source: self.cookie_source,
+            custom_cookie_file: self.custom_cookie_file.clone(),
+            naming_preset: self.naming_preset,
+            custom_naming_template: self.custom_naming_template.clone(),
+            autonumber_start: self.autonumber_start,
+            continue_dl: self.continue_dl,
+            ignore_errors: self.ignore_errors,
+        }
     }
 
     fn poll_worker_messages(&mut self, ctx: &egui::Context) {
@@ -257,7 +278,7 @@ impl eframe::App for YtDownloaderApp {
         egui::TopBottomPanel::top("header_panel").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.heading("YTDownloader v7.2");
+                ui.heading("YTDownloader v7.3");
                 ui.add_space(10.0);
 
                 let yt_color = if self.ytdlp_ok {
@@ -383,13 +404,7 @@ impl eframe::App for YtDownloaderApp {
                         egui::ComboBox::from_id_salt("audio_format_combo")
                             .selected_text(self.audio_format.as_str())
                             .show_ui(ui, |ui| {
-                                for fmt in [
-                                    AudioFormat::Mp3,
-                                    AudioFormat::M4a,
-                                    AudioFormat::Flac,
-                                    AudioFormat::Wav,
-                                    AudioFormat::Opus,
-                                ] {
+                                for fmt in AudioFormat::ALL {
                                     ui.selectable_value(
                                         &mut self.audio_format,
                                         fmt,
@@ -399,28 +414,35 @@ impl eframe::App for YtDownloaderApp {
                             });
 
                         ui.add_space(10.0);
-                        ui.label("音質:");
-                        egui::ComboBox::from_id_salt("audio_quality_combo")
-                            .selected_text(self.audio_quality.label())
-                            .show_ui(ui, |ui| {
-                                for q in [
-                                    AudioQuality::K128,
-                                    AudioQuality::K192,
-                                    AudioQuality::K256,
-                                    AudioQuality::K320,
-                                    AudioQuality::BestLossless,
-                                    AudioQuality::Custom,
-                                ] {
-                                    ui.selectable_value(&mut self.audio_quality, q, q.label());
-                                }
-                            });
-
-                        if self.audio_quality == AudioQuality::Custom {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.custom_bitrate)
-                                    .desired_width(56.0),
+                        if self.audio_format.is_lossless() {
+                            ui.colored_label(
+                                ui.visuals().weak_text_color(),
+                                "音質: 無損格式（自動忽略固定 kbps 設定）",
                             );
-                            ui.label("K");
+                        } else {
+                            ui.label("音質:");
+                            egui::ComboBox::from_id_salt("audio_quality_combo")
+                                .selected_text(self.audio_quality.label())
+                                .show_ui(ui, |ui| {
+                                    for q in [
+                                        AudioQuality::K128,
+                                        AudioQuality::K192,
+                                        AudioQuality::K256,
+                                        AudioQuality::K320,
+                                        AudioQuality::BestLossless,
+                                        AudioQuality::Custom,
+                                    ] {
+                                        ui.selectable_value(&mut self.audio_quality, q, q.label());
+                                    }
+                                });
+
+                            if self.audio_quality == AudioQuality::Custom {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.custom_bitrate)
+                                        .desired_width(56.0),
+                                );
+                                ui.label("K");
+                            }
                         }
                     });
                 }
@@ -430,11 +452,7 @@ impl eframe::App for YtDownloaderApp {
                         egui::ComboBox::from_id_salt("video_container_combo")
                             .selected_text(self.video_container.as_str())
                             .show_ui(ui, |ui| {
-                                for c in [
-                                    VideoContainer::Mp4,
-                                    VideoContainer::Mkv,
-                                    VideoContainer::Webm,
-                                ] {
+                                for c in VideoContainer::ALL {
                                     ui.selectable_value(
                                         &mut self.video_container,
                                         c,
@@ -474,8 +492,8 @@ impl eframe::App for YtDownloaderApp {
             ui.separator();
             ui.add_space(6.0);
 
-            // 3. Output folder & advanced options
-            ui.label(egui::RichText::new("輸出與進階選項").strong());
+            // 3. Output folder & naming rules
+            ui.label(egui::RichText::new("輸出、編號規則與進階選項").strong());
             ui.horizontal(|ui| {
                 ui.label("輸出資料夾:");
                 let mut out_str = self.output_dir.to_string_lossy().to_string();
@@ -560,24 +578,24 @@ impl eframe::App for YtDownloaderApp {
             });
 
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.auto_number, "自動編號");
-                if self.auto_number {
-                    ui.label("位數:");
-                    egui::ComboBox::from_id_salt("digits_combo")
-                        .selected_text(match self.autonumber_digits {
-                            2 => "2 位數 (01)",
-                            3 => "3 位數 (001)",
-                            5 => "5 位數 (00001)",
-                            _ => "4 位數 (0001)",
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.autonumber_digits, 2, "2 位數 (01)");
-                            ui.selectable_value(&mut self.autonumber_digits, 3, "3 位數 (001)");
-                            ui.selectable_value(&mut self.autonumber_digits, 4, "4 位數 (0001)");
-                            ui.selectable_value(&mut self.autonumber_digits, 5, "5 位數 (00001)");
-                        });
+                ui.label("編號與檔名規則:");
+                egui::ComboBox::from_id_salt("naming_preset_combo")
+                    .selected_text(self.naming_preset.label())
+                    .show_ui(ui, |ui| {
+                        for preset in NamingRulePreset::ALL {
+                            ui.selectable_value(
+                                &mut self.naming_preset,
+                                preset,
+                                preset.label(),
+                            );
+                        }
+                    });
 
-                    ui.label("起始:");
+                if self
+                    .naming_preset
+                    .uses_autonumber(&self.custom_naming_template)
+                {
+                    ui.label("起始編號:");
                     ui.add(
                         egui::DragValue::new(&mut self.autonumber_start)
                             .range(1..=9999)
@@ -589,6 +607,29 @@ impl eframe::App for YtDownloaderApp {
                 ui.checkbox(&mut self.continue_dl, "斷線續傳");
                 ui.checkbox(&mut self.ignore_errors, "略過清單錯誤影片");
             });
+
+            if self.naming_preset == NamingRulePreset::Custom {
+                ui.horizontal(|ui| {
+                    ui.label("編號/檔名規則:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.custom_naming_template)
+                            .desired_width(340.0)
+                            .hint_text("例如 EP%(autonumber)03d_%(title)s"),
+                    );
+                    ui.label(
+                        egui::RichText::new("可用變數: %(autonumber)03d, %(title)s, %(upload_date)s")
+                            .small()
+                            .weak(),
+                    );
+                });
+            }
+
+            let preview = preview_filename(&self.build_current_config());
+            ui.label(
+                egui::RichText::new(format!("預覽：{preview}"))
+                    .small()
+                    .color(ui.visuals().hyperlink_color),
+            );
 
             ui.add_space(8.0);
 
@@ -612,25 +653,7 @@ impl eframe::App for YtDownloaderApp {
                     self.download_progress = 0.0;
                     self.download_status = "準備下載...".to_string();
 
-                    let cfg = DownloadConfig {
-                        base_dir: self.base_dir.clone(),
-                        urls_text: self.urls_text.clone(),
-                        output_dir: self.output_dir.clone(),
-                        custom_subfolder: self.custom_subfolder.clone(),
-                        mode: self.mode,
-                        audio_format: self.audio_format,
-                        audio_quality: self.audio_quality,
-                        custom_bitrate: self.custom_bitrate.clone(),
-                        video_container: self.video_container,
-                        video_resolution: self.video_resolution,
-                        cookie_source: self.cookie_source,
-                        custom_cookie_file: self.custom_cookie_file.clone(),
-                        auto_number: self.auto_number,
-                        autonumber_digits: self.autonumber_digits,
-                        autonumber_start: self.autonumber_start,
-                        continue_dl: self.continue_dl,
-                        ignore_errors: self.ignore_errors,
-                    };
+                    let cfg = self.build_current_config();
                     start_download(cfg, self.tx.clone());
                 }
 

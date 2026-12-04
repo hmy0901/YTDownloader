@@ -1,8 +1,8 @@
 [package]
 name = "YTDownloader"
-version = "7.2.0"
+version = "7.3.0"
 edition = "2021"
-description = "Lightweight Windows GUI YouTube downloader powered by yt-dlp and FFmpeg"
+description = "YouTube Audio & Video Downloader"
 
 [dependencies]
 eframe = { version = "0.29", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }

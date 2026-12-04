@@ -35,8 +35,12 @@
 
 一般使用者無需安裝任何程式或手動設定環境變數：
 
-1. 前往本專案的 **[Releases 頁面](https://github.com/hmy0901/YTDownloader/releases)** 下載最新版的 `YTDownloader.exe`。
+1. 前往本專案的 **[Releases 頁面](https://github.com/hmy0901/YTDownloader/releases)** 下載最新版的 `YTDownloader-v7.3-win64.zip`（推薦，可降低瀏覽器對裸 `.exe` 的攔截）並解壓出 `YTDownloader.exe`。
 2. 將 `YTDownloader.exe` 放至任意資料夾並雙擊執行（跳出 UAC 權限提示時請點選「是」）。
+   > [!TIP]
+   > 若遇到 Windows SmartScreen 藍色保護警告視窗（因本開源工具未購買商業程式碼簽章憑證），可透過以下任一方式放行：
+   > - 在 `YTDownloader.exe` 上按 **右鍵 → 內容 → 勾選底部的「解除封鎖 (Unblock)」→ 確定**；或
+   > - 於 SmartScreen 視窗點擊 **「其他資訊」→「仍要執行」**。
 3. **首次啟動自動配置**：程式會自動從 GitHub 官方下載：
    - [`yt-dlp/yt-dlp`](https://github.com/yt-dlp/yt-dlp) 最新版 `yt-dlp.exe`（儲存為同目錄 `ytdlp.exe`）
    - [`BtbN/FFmpeg-Builds`](https://github.com/BtbN/FFmpeg-Builds) Windows 64-bit GPL 壓縮包（自動提取 `ffmpeg.exe` 與 `ffprobe.exe` 至 `ffmpeg\bin\`）
@@ -48,7 +52,7 @@
 
 ```text
 +-------------------------------------------------------------------------------+
-| YTDownloader v7.2   ● ytdlp.exe 就緒   ● ffmpeg 就緒   [主題] [桌面捷徑] [更新] |
+| YTDownloader v7.3   ● ytdlp.exe 就緒   ● ffmpeg 就緒   [主題] [桌面捷徑] [更新] |
 +-------------------------------------------------------------------------------+
 | YouTube 網址（支援單一影片、播放清單，可換行輸入多筆）                              |
 | [ https://www.youtube.com/watch?v=...                                       ] |
@@ -60,7 +64,9 @@
 | 輸出與進階選項                                                                 |
 | 輸出資料夾: [ C:\Users\<Name>\Downloads\YTDownloader       ] [瀏覽...] [開啟]  |
 | 子資料夾: [ 留空依播放清單自動分類 ]   Cookies: [ 自動偵測 cookies.txt v ]       |
-| [✓] 自動編號  位數: [4 位數 (0001) v]  起始: [ 1 ]  [✓] 斷線續傳  [✓] 略過錯誤   |
+| 編號與檔名規則: [ 自訂規則... v ]  起始編號: [ 1 ]  [✓] 斷線續傳  [✓] 略過錯誤 |
+| 編號/檔名規則: [ EP%(autonumber)03d_%(title)s               ]                   |
+| 預覽：EP001_影片標題.mp3                                                         |
 +-------------------------------------------------------------------------------+
 | [  開始下載  ]   [==================== 100% 下載完成！ ====================]   |
 | 執行日誌                                                           [清除日誌]  |
@@ -73,10 +79,10 @@
 | 項目 | 支援選項與說明 |
 | --- | --- |
 | **網址輸入** | 支援單一影片、播放清單、多行批次網址，原生傳遞參數，完整保留 `&`、`!` 等特殊字元。 |
-| **音訊下載** | • **格式**：`mp3`、`m4a`、`flac`、`wav`、`opus`<br>• **音質**：`128k`、`192k`、`256k`、`320k`、`無損 / 最佳 (0)` 或自訂位元率<br>• 自動嵌入中繼資料與封面圖（`wav` 除外）。 |
-| **影音下載** | • **封裝容器**：`mp4`、`mkv`、`webm`<br>• **畫質上限**：`最高畫質 (不限)`、`2160p (4K)`、`1440p (2K)`、`1080p`、`720p`、`480p`（自動對應 `-f "bv*[height<=H]+ba/b[height<=H]"` 與 `-S "res:H"`）。 |
+| **音訊下載** | • **格式（依常用度排序）**：`mp3`、`m4a`、`aac`、`flac`、`wav`、`opus`、`ogg`、`alac`<br>• **音質**：`128k`、`192k`、`256k`、`320k`、`無損 / 最佳 (0)` 或自訂位元率（無損格式 `flac`、`wav`、`alac` 會自動忽略固定 kbps 位元率參數）<br>• 僅對支援封面的格式（`mp3`、`m4a`、`flac`、`opus`）自動嵌入縮圖封面。 |
+| **影音下載** | • **封裝容器（依常用度排序）**：`mp4`、`mkv`、`webm`、`mov`、`avi`、`flv`（`mov`/`avi`/`flv` 自動優先選取相容的 H.264/AAC 串流並透過 `--remux-video` 封裝）<br>• **畫質上限**：`最高畫質 (不限)`、`2160p (4K)`、`1440p (2K)`、`1080p`、`720p`、`480p`<br>• 僅對支援封面的容器（`mp4`、`mkv`）自動嵌入縮圖封面。 |
 | **僅下載字幕** | 自動下載 `zh-TW,zh-Hant,zh,en` 官方或自動產生字幕，並透過 FFmpeg 轉換為 `.srt` 格式。 |
-| **自動編號** | 支援開關自動編號，並可選擇 **2～5 位數**（`01`、`001`、`0001`、`00001`）及 **自訂起始編號**（`--autonumber-start`）。 |
+| **編號與檔名規則** | 提供 6 種常用快速選項（`4 位數序號`、`3 位數序號`、`2 位數序號`、`清單原始順序 playlist_index`、`發布日期前綴 YYYYMMDD`、`無編號`）與 **「自訂規則...」**，支援自由組合 yt-dlp 模板變數（如 `EP%(autonumber)03d_%(title)s`）、起始編號（`--autonumber-start`）及介面即時檔名預覽。 |
 | **檔名與路徑安全** | 預設輸出至 `%USERPROFILE%\Downloads\YTDownloader`，單一影片不產生 `NA` 資料夾；全面啟用 `--windows-filenames` 與 `--trim-filenames 180` 防止非法字元與超長路徑。 |
 | **Cookies 驗證** | 自動偵測同目錄 `cookies.txt`，或選擇從 **Chrome / Edge / Firefox** 讀取，亦可手動選取自訂 `.txt` 檔。 |
 
@@ -140,6 +146,7 @@ cargo build --release
 
 | 版本 | 發布日期 | 核心架構 | 主要更新重點 |
 | --- | --- | --- | --- |
+| **V7.3** | 2026-12-04 | Rust (`eframe` + `wgpu`) | • 編號規則升級為快速選單 +「自訂規則...」輸入框與即時檔名預覽（含 `--autonumber-start`）<br>• 補齊常用音訊格式（`mp3/m4a/aac/flac/wav/opus/ogg/alac`）與影音容器（`mp4/mkv/webm/mov/avi/flv`），無損自動略過 kbps 並嚴格區分封面嵌入支援<br>• 補齊 Windows PE 版本與廠商中繼資料，改以 `YTDownloader-v7.3-win64.zip` 封裝發布降低 SmartScreen 誤報 |
 | **V7.2** | 2026-12-04 | Rust (`eframe` + `wgpu`) | • 切換至 `wgpu`（DirectX 12）後端並優化重繪邏輯，徹底根治 Win11 畫面閃爍<br>• 支援跟隨 Windows 11 系統亮／暗色主題與手動切換按鈕<br>• 擴充自動編號位數（2～5 位）與起始值、多種音訊格式（mp3/m4a/flac/wav/opus）與音質、影音封裝格式（mp4/mkv/webm）與畫質上限（4K/2K/1080p/720p/480p） |
 | **V7.1** | 2026-12-04 | Rust (`eframe` + `rustls`) | • 啟用 `ureq` `rustls` TLS 後端修復 HTTPS 下載、節流重繪、嵌入專屬應用程式圖示與自動 UAC 提權 Manifest |
 | **V7.0** | 2026-12-04 | Rust (`eframe`) | • 全面重構為純 Rust 單一執行檔 GUI，內建 GitHub 官方直連自動下載 `ytdlp.exe` 與 `ffmpeg`、桌面捷徑建立、Cookies 與字幕下載支援 |

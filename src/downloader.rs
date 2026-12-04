@@ -22,24 +22,48 @@ pub enum DownloadMode {
 pub enum AudioFormat {
     Mp3,
     M4a,
+    Aac,
     Flac,
     Wav,
     Opus,
+    Ogg,
+    Alac,
 }
 
 impl AudioFormat {
+    pub const ALL: [AudioFormat; 8] = [
+        AudioFormat::Mp3,
+        AudioFormat::M4a,
+        AudioFormat::Aac,
+        AudioFormat::Flac,
+        AudioFormat::Wav,
+        AudioFormat::Opus,
+        AudioFormat::Ogg,
+        AudioFormat::Alac,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             AudioFormat::Mp3 => "mp3",
             AudioFormat::M4a => "m4a",
+            AudioFormat::Aac => "aac",
             AudioFormat::Flac => "flac",
             AudioFormat::Wav => "wav",
             AudioFormat::Opus => "opus",
+            AudioFormat::Ogg => "ogg",
+            AudioFormat::Alac => "alac",
         }
     }
 
+    pub fn is_lossless(self) -> bool {
+        matches!(self, AudioFormat::Flac | AudioFormat::Wav | AudioFormat::Alac)
+    }
+
     pub fn supports_thumbnail(self) -> bool {
-        !matches!(self, AudioFormat::Wav)
+        matches!(
+            self,
+            AudioFormat::Mp3 | AudioFormat::M4a | AudioFormat::Flac | AudioFormat::Opus
+        )
     }
 }
 
@@ -71,15 +95,41 @@ pub enum VideoContainer {
     Mp4,
     Mkv,
     Webm,
+    Mov,
+    Avi,
+    Flv,
 }
 
 impl VideoContainer {
+    pub const ALL: [VideoContainer; 6] = [
+        VideoContainer::Mp4,
+        VideoContainer::Mkv,
+        VideoContainer::Webm,
+        VideoContainer::Mov,
+        VideoContainer::Avi,
+        VideoContainer::Flv,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             VideoContainer::Mp4 => "mp4",
             VideoContainer::Mkv => "mkv",
             VideoContainer::Webm => "webm",
+            VideoContainer::Mov => "mov",
+            VideoContainer::Avi => "avi",
+            VideoContainer::Flv => "flv",
         }
+    }
+
+    pub fn supports_thumbnail(self) -> bool {
+        matches!(self, VideoContainer::Mp4 | VideoContainer::Mkv)
+    }
+
+    pub fn prefers_h264_aac(self) -> bool {
+        matches!(
+            self,
+            VideoContainer::Mov | VideoContainer::Avi | VideoContainer::Flv
+        )
     }
 }
 
@@ -118,6 +168,51 @@ impl VideoResolution {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamingRulePreset {
+    Autonumber4,
+    Autonumber3,
+    Autonumber2,
+    PlaylistIndex,
+    UploadDate,
+    NoNumber,
+    Custom,
+}
+
+impl NamingRulePreset {
+    pub const ALL: [NamingRulePreset; 7] = [
+        NamingRulePreset::Autonumber4,
+        NamingRulePreset::Autonumber3,
+        NamingRulePreset::Autonumber2,
+        NamingRulePreset::PlaylistIndex,
+        NamingRulePreset::UploadDate,
+        NamingRulePreset::NoNumber,
+        NamingRulePreset::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            NamingRulePreset::Autonumber4 => "4 位數序號 (0001 - 標題)",
+            NamingRulePreset::Autonumber3 => "3 位數序號 (001 - 標題)",
+            NamingRulePreset::Autonumber2 => "2 位數序號 (01 - 標題)",
+            NamingRulePreset::PlaylistIndex => "清單原始順序 (playlist_index - 標題)",
+            NamingRulePreset::UploadDate => "發布日期前綴 (YYYYMMDD - 標題)",
+            NamingRulePreset::NoNumber => "無編號 (僅標題)",
+            NamingRulePreset::Custom => "自訂規則...",
+        }
+    }
+
+    pub fn uses_autonumber(self, custom_template: &str) -> bool {
+        match self {
+            NamingRulePreset::Autonumber4
+            | NamingRulePreset::Autonumber3
+            | NamingRulePreset::Autonumber2 => true,
+            NamingRulePreset::Custom => custom_template.contains("%(autonumber)"),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CookieSource {
     AutoLocal,
     None,
@@ -141,8 +236,8 @@ pub struct DownloadConfig {
     pub video_resolution: VideoResolution,
     pub cookie_source: CookieSource,
     pub custom_cookie_file: Option<PathBuf>,
-    pub auto_number: bool,
-    pub autonumber_digits: u8,
+    pub naming_preset: NamingRulePreset,
+    pub custom_naming_template: String,
     pub autonumber_start: u32,
     pub continue_dl: bool,
     pub ignore_errors: bool,
@@ -159,6 +254,63 @@ fn parse_progress_percentage(line: &str) -> Option<f32> {
     Some((val / 100.0).clamp(0.0, 1.0))
 }
 
+pub fn resolve_filename_template(config: &DownloadConfig) -> String {
+    match config.naming_preset {
+        NamingRulePreset::Autonumber4 => "%(autonumber)04d - %(title)s.%(ext)s".to_string(),
+        NamingRulePreset::Autonumber3 => "%(autonumber)03d - %(title)s.%(ext)s".to_string(),
+        NamingRulePreset::Autonumber2 => "%(autonumber)02d - %(title)s.%(ext)s".to_string(),
+        NamingRulePreset::PlaylistIndex => {
+            "%(playlist_index&{:03d} - |)s%(title)s.%(ext)s".to_string()
+        }
+        NamingRulePreset::UploadDate => "%(upload_date&{} - |)s%(title)s.%(ext)s".to_string(),
+        NamingRulePreset::NoNumber => "%(title)s.%(ext)s".to_string(),
+        NamingRulePreset::Custom => {
+            let trimmed = config.custom_naming_template.trim();
+            if trimmed.is_empty() {
+                "%(title)s.%(ext)s".to_string()
+            } else if trimmed.contains("%(ext)s") {
+                trimmed.to_string()
+            } else {
+                format!("{trimmed}.%(ext)s")
+            }
+        }
+    }
+}
+
+pub fn preview_filename(config: &DownloadConfig) -> String {
+    let mut s = resolve_filename_template(config);
+    let start = config.autonumber_start;
+
+    for width in 1..=9 {
+        let token = format!("%(autonumber)0{width}d");
+        if s.contains(&token) {
+            let formatted = format!("{start:0width$}");
+            s = s.replace(&token, &formatted);
+        }
+    }
+    s = s
+        .replace("%(autonumber)d", &start.to_string())
+        .replace("%(autonumber)s", &start.to_string())
+        .replace("%(playlist_index&{:03d} - |)s", "001 - ")
+        .replace("%(playlist_index)03d", "001")
+        .replace("%(playlist_index)s", "1")
+        .replace("%(upload_date&{} - |)s", "20261204 - ")
+        .replace("%(upload_date)s", "20261204")
+        .replace("%(playlist)s", "我的播放清單")
+        .replace("%(playlist_title)s", "我的播放清單")
+        .replace("%(uploader)s", "創作者頻道")
+        .replace("%(channel)s", "創作者頻道")
+        .replace("%(id)s", "dQw4w9WgXcQ")
+        .replace("%(title)s", "影片標題");
+
+    let ext = match config.mode {
+        DownloadMode::Audio => config.audio_format.as_str(),
+        DownloadMode::Video => config.video_container.as_str(),
+        DownloadMode::SubtitlesOnly => "srt",
+    };
+    s.replace("%(ext)s", ext)
+}
+
 pub fn build_output_template(config: &DownloadConfig) -> String {
     let sub = config.custom_subfolder.trim();
     let prefix = if sub.is_empty() {
@@ -167,13 +319,7 @@ pub fn build_output_template(config: &DownloadConfig) -> String {
         format!("{sub}/")
     };
 
-    let filename = if config.auto_number {
-        let digits = config.autonumber_digits.clamp(2, 5);
-        format!("%(autonumber)0{digits}d - %(title)s.%(ext)s")
-    } else {
-        "%(title)s.%(ext)s".to_string()
-    };
-
+    let filename = resolve_filename_template(config);
     let template = config.output_dir.join(format!("{prefix}{filename}"));
     template.to_string_lossy().to_string()
 }
@@ -202,7 +348,11 @@ pub fn build_ytdlp_args(config: &DownloadConfig, urls: &[String]) -> (Vec<String
         "5".to_string(),
     ];
 
-    if config.auto_number && config.autonumber_start != 1 {
+    if config
+        .naming_preset
+        .uses_autonumber(&config.custom_naming_template)
+        && config.autonumber_start != 1
+    {
         args.push("--autonumber-start".to_string());
         args.push(config.autonumber_start.to_string());
     }
@@ -252,24 +402,6 @@ pub fn build_ytdlp_args(config: &DownloadConfig, urls: &[String]) -> (Vec<String
 
     match config.mode {
         DownloadMode::Audio => {
-            let quality_arg = match config.audio_quality {
-                AudioQuality::K128 => "128K".to_string(),
-                AudioQuality::K192 => "192K".to_string(),
-                AudioQuality::K256 => "256K".to_string(),
-                AudioQuality::K320 => "320K".to_string(),
-                AudioQuality::BestLossless => "0".to_string(),
-                AudioQuality::Custom => {
-                    let trimmed = config.custom_bitrate.trim();
-                    if trimmed.is_empty() || trimmed.parse::<u32>().is_err() {
-                        "192K".to_string()
-                    } else if trimmed == "0" {
-                        "0".to_string()
-                    } else {
-                        format!("{trimmed}K")
-                    }
-                }
-            };
-
             if config.audio_format.supports_thumbnail() {
                 args.push("--embed-thumbnail".to_string());
             }
@@ -278,27 +410,62 @@ pub fn build_ytdlp_args(config: &DownloadConfig, urls: &[String]) -> (Vec<String
                 "--extract-audio".to_string(),
                 "--audio-format".to_string(),
                 config.audio_format.as_str().to_string(),
-                "--audio-quality".to_string(),
-                quality_arg,
             ]);
+
+            if !config.audio_format.is_lossless() {
+                let quality_arg = match config.audio_quality {
+                    AudioQuality::K128 => "128K".to_string(),
+                    AudioQuality::K192 => "192K".to_string(),
+                    AudioQuality::K256 => "256K".to_string(),
+                    AudioQuality::K320 => "320K".to_string(),
+                    AudioQuality::BestLossless => "0".to_string(),
+                    AudioQuality::Custom => {
+                        let trimmed = config.custom_bitrate.trim();
+                        if trimmed.is_empty() || trimmed.parse::<u32>().is_err() {
+                            "192K".to_string()
+                        } else if trimmed == "0" {
+                            "0".to_string()
+                        } else {
+                            format!("{trimmed}K")
+                        }
+                    }
+                };
+                args.push("--audio-quality".to_string());
+                args.push(quality_arg);
+            }
         }
         DownloadMode::Video => {
             if let Some(h) = config.video_resolution.max_height() {
                 args.extend([
                     "-f".to_string(),
                     format!("bv*[height<={h}]+ba/b[height<={h}]"),
-                    "-S".to_string(),
-                    format!("res:{h}"),
                 ]);
+                if config.video_container.prefers_h264_aac() {
+                    args.extend(["-S".to_string(), format!("res:{h},vcodec:h264,acodec:aac")]);
+                } else {
+                    args.extend(["-S".to_string(), format!("res:{h}")]);
+                }
             } else {
                 args.extend(["-f".to_string(), "bv*+ba/b".to_string()]);
+                if config.video_container.prefers_h264_aac() {
+                    args.extend(["-S".to_string(), "vcodec:h264,acodec:aac".to_string()]);
+                }
             }
+
+            if config.video_container.supports_thumbnail() {
+                args.push("--embed-thumbnail".to_string());
+            }
+
+            let container = config.video_container.as_str().to_string();
             args.extend([
-                "--embed-thumbnail".to_string(),
                 "--add-metadata".to_string(),
                 "--merge-output-format".to_string(),
-                config.video_container.as_str().to_string(),
+                container.clone(),
             ]);
+
+            if config.video_container.prefers_h264_aac() {
+                args.extend(["--remux-video".to_string(), container]);
+            }
         }
         DownloadMode::SubtitlesOnly => {
             args.extend([
@@ -449,8 +616,8 @@ mod tests {
             video_resolution: VideoResolution::Best,
             cookie_source: CookieSource::None,
             custom_cookie_file: None,
-            auto_number: true,
-            autonumber_digits: 4,
+            naming_preset: NamingRulePreset::Autonumber4,
+            custom_naming_template: "EP%(autonumber)03d_%(title)s".to_string(),
             autonumber_start: 1,
             continue_dl: true,
             ignore_errors: true,
@@ -470,55 +637,73 @@ mod tests {
     }
 
     #[test]
-    fn test_build_output_template_digits_and_custom() {
-        let mut cfg = sample_config();
-        cfg.autonumber_digits = 2;
-        assert!(build_output_template(&cfg)
-            .contains("%(playlist_title&{}/|)s%(autonumber)02d - %(title)s.%(ext)s"));
-
-        cfg.autonumber_digits = 5;
-        assert!(build_output_template(&cfg)
-            .contains("%(playlist_title&{}/|)s%(autonumber)05d - %(title)s.%(ext)s"));
-
-        cfg.custom_subfolder = "MyMusic".to_string();
-        cfg.auto_number = false;
-        assert!(build_output_template(&cfg).contains("MyMusic/%(title)s.%(ext)s"));
-    }
-
-    #[test]
-    fn test_build_args_audio_formats_and_quality() {
-        let mut cfg = sample_config();
-        cfg.audio_format = AudioFormat::Flac;
-        cfg.audio_quality = AudioQuality::BestLossless;
-        cfg.autonumber_start = 10;
-        let urls = vec!["https://youtu.be/abc?list=123&index=1".to_string()];
-        let (args, _) = build_ytdlp_args(&cfg, &urls);
-
-        assert!(args.windows(2).any(|w| w == ["--audio-format", "flac"]));
-        assert!(args.windows(2).any(|w| w == ["--audio-quality", "0"]));
-        assert!(args.windows(2).any(|w| w == ["--autonumber-start", "10"]));
-        assert!(args.contains(&"--embed-thumbnail".to_string()));
-
-        cfg.audio_format = AudioFormat::Wav;
-        let (wav_args, _) = build_ytdlp_args(&cfg, &urls);
-        assert!(!wav_args.contains(&"--embed-thumbnail".to_string()));
-    }
-
-    #[test]
-    fn test_build_args_video_resolution_and_container() {
+    fn test_naming_presets_and_preview() {
         let mut cfg = sample_config();
         cfg.mode = DownloadMode::Video;
-        cfg.video_container = VideoContainer::Mkv;
-        cfg.video_resolution = VideoResolution::P1080;
-        let urls = vec!["https://youtu.be/abc".to_string()];
-        let (args, _) = build_ytdlp_args(&cfg, &urls);
+        cfg.naming_preset = NamingRulePreset::Custom;
+        cfg.custom_naming_template = "EP%(autonumber)03d_%(title)s".to_string();
+        cfg.autonumber_start = 1;
+        assert_eq!(preview_filename(&cfg), "EP001_影片標題.mp4");
+        assert!(build_output_template(&cfg).contains("EP%(autonumber)03d_%(title)s.%(ext)s"));
 
-        assert!(args
+        cfg.naming_preset = NamingRulePreset::UploadDate;
+        assert_eq!(preview_filename(&cfg), "20261204 - 影片標題.mp4");
+
+        cfg.naming_preset = NamingRulePreset::PlaylistIndex;
+        assert_eq!(preview_filename(&cfg), "001 - 影片標題.mp4");
+    }
+
+    #[test]
+    fn test_audio_lossless_and_thumbnail_rules() {
+        let urls = vec!["https://youtu.be/abc".to_string()];
+
+        // Lossless FLAC: supports thumbnail, ignores fixed kbps bitrate
+        let mut cfg = sample_config();
+        cfg.audio_format = AudioFormat::Flac;
+        cfg.audio_quality = AudioQuality::K320;
+        let (flac_args, _) = build_ytdlp_args(&cfg, &urls);
+        assert!(flac_args.windows(2).any(|w| w == ["--audio-format", "flac"]));
+        assert!(!flac_args.contains(&"--audio-quality".to_string()));
+        assert!(flac_args.contains(&"--embed-thumbnail".to_string()));
+
+        // Lossless WAV/ALAC: ignores bitrate and skips thumbnail
+        for fmt in [AudioFormat::Wav, AudioFormat::Alac] {
+            cfg.audio_format = fmt;
+            let (args, _) = build_ytdlp_args(&cfg, &urls);
+            assert!(!args.contains(&"--audio-quality".to_string()));
+            assert!(!args.contains(&"--embed-thumbnail".to_string()));
+        }
+
+        // Lossy AAC/OGG: keeps bitrate, skips thumbnail; OPUS keeps both
+        cfg.audio_format = AudioFormat::Aac;
+        let (aac_args, _) = build_ytdlp_args(&cfg, &urls);
+        assert!(aac_args.windows(2).any(|w| w == ["--audio-quality", "320K"]));
+        assert!(!aac_args.contains(&"--embed-thumbnail".to_string()));
+
+        cfg.audio_format = AudioFormat::Opus;
+        let (opus_args, _) = build_ytdlp_args(&cfg, &urls);
+        assert!(opus_args.contains(&"--embed-thumbnail".to_string()));
+    }
+
+    #[test]
+    fn test_video_containers_and_thumbnails() {
+        let urls = vec!["https://youtu.be/abc".to_string()];
+        let mut cfg = sample_config();
+        cfg.mode = DownloadMode::Video;
+        cfg.video_resolution = VideoResolution::P1080;
+
+        cfg.video_container = VideoContainer::Mkv;
+        let (mkv_args, _) = build_ytdlp_args(&cfg, &urls);
+        assert!(mkv_args.contains(&"--embed-thumbnail".to_string()));
+        assert!(mkv_args.windows(2).any(|w| w == ["--merge-output-format", "mkv"]));
+
+        cfg.video_container = VideoContainer::Mov;
+        let (mov_args, _) = build_ytdlp_args(&cfg, &urls);
+        assert!(!mov_args.contains(&"--embed-thumbnail".to_string()));
+        assert!(mov_args.windows(2).any(|w| w == ["--merge-output-format", "mov"]));
+        assert!(mov_args.windows(2).any(|w| w == ["--remux-video", "mov"]));
+        assert!(mov_args
             .windows(2)
-            .any(|w| w == ["-f", "bv*[height<=1080]+ba/b[height<=1080]"]));
-        assert!(args.windows(2).any(|w| w == ["-S", "res:1080"]));
-        assert!(args
-            .windows(2)
-            .any(|w| w == ["--merge-output-format", "mkv"]));
+            .any(|w| w == ["-S", "res:1080,vcodec:h264,acodec:aac"]));
     }
 }
