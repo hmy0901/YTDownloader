@@ -1,79 +1,157 @@
 # YTDownloader
 
-一個輕量級、免安裝、單一執行檔的 Windows 圖形介面（GUI）YouTube 下載工具，自 **V7.0** 起全面以 **Rust + eframe (egui)** 重構，並由 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 與 [FFmpeg](https://ffmpeg.org/) 提供核心下載與轉檔支援。
+<p align="center">
+  <img src="assets/icon.png" alt="YTDownloader Icon" width="128" height="128">
+</p>
+
+<p align="center">
+  <strong>輕量級、免安裝、單一執行檔的 Windows 圖形介面 YouTube 下載工具</strong><br>
+  <sub>A lightweight, portable, single-executable Windows GUI YouTube downloader built with Rust (eframe/wgpu), yt-dlp, and FFmpeg.</sub>
+</p>
 
 ---
 
-## 快速開始（推薦：下載 Release 單一執行檔）
+## 專案簡介
 
-自 V7.0 起，您不再需要下載上百 MB 的壓縮包：
+**YTDownloader** 是一個專為 Windows 設計的輕量級 YouTube 影音與字幕下載工具。專案最初由幾個 Windows 批次腳本（`.cmd`）起步，歷經 V2～V6 的演進後，自 **V7.0** 起全面重構為純 **Rust + eframe (egui)** 單一執行檔桌面應用程式，並在 **V7.2** 進一步切換至 **`wgpu`（DirectX 12）硬體渲染後端** 與 **Windows 11 系統亮／暗色主題自適應**。
 
-1. 前往 **[Releases 頁面](https://github.com/hmy0901/YTDownloader/releases)** 下載最新版的輕量級 `YTDownloader.exe`（僅約 4.7 MB，內嵌專屬應用程式圖示）。
-2. 將 `YTDownloader.exe` 放在任意資料夾後直接雙擊執行（無黑框、免安裝；**V7.1 起啟動時會自動請求系統管理員權限（UAC）**，確保可順利在任意路徑寫入與更新 `ytdlp.exe` 及 `ffmpeg`）。
-3. **自動初始化環境**：首次啟動若偵測到同目錄缺少 `ytdlp.exe` 或 `ffmpeg\bin\ffmpeg.exe`，程式會自動顯示進度條並透過 HTTPS（`rustls`）從 GitHub 官方直連下載：
-   - `yt-dlp/yt-dlp` 官方最新 `yt-dlp.exe`（存為同目錄 `ytdlp.exe`）
-   - `BtbN/FFmpeg-Builds` 官方 Windows 64-bit GPL 壓縮包（自動提取 `ffmpeg.exe` 與 `ffprobe.exe` 至 `ffmpeg\bin\`）
-4. 如需桌面捷徑，可直接點擊介面右上角的 **「建立桌面捷徑」** 按鈕。
+> **English Summary:** YTDownloader is a portable Windows GUI wrapper around `yt-dlp` and `FFmpeg`, rewritten in pure Rust using `eframe` (`wgpu` backend). It requires zero manual environment setup—on first launch, the single `YTDownloader.exe` automatically downloads `yt-dlp` and `FFmpeg` directly from official GitHub Releases, and provides an intuitive Traditional Chinese UI supporting multi-format audio/video extraction, resolution capping, playlist auto-numbering, cookie authentication, and real-time download progress.
 
 ---
 
-## V7.0 Rust GUI 核心功能
+## V7 Rust GUI 核心特色
 
-- **繁體中文原生介面**：內建載入 Windows 微軟正黑體（`msjh.ttc`），無中文亂碼或方塊字問題。
-- **多模式下載**：
-  - **MP3 音訊**：支援 `192k`、`320k` 或自訂位元率，自動嵌入封面與中繼資料。
-  - **MP4 影音封裝**：下載並封裝為 `.mp4`，自動嵌入封面與中繼資料。
-  - **純下載最高畫質（不轉檔）**：使用 `-f "bv*+ba/b"` 保留原始最佳畫質串流。
-  - **僅下載字幕（`.srt`）**：自動抓取繁體中文／中文／英文官方或自動字幕並轉換為 `.srt`。
-- **批次與容錯設計**：
-  - 支援多行網址貼上（完整保留 `&`、`!` 等特殊字元不截斷）。
-  - 預設輸出至 `%USERPROFILE%\Downloads\YTDownloader`，單一影片不會產生 `NA` 資料夾，並自動啟用 `--windows-filenames` 與檔名長度保護。
-  - 內建「斷線續傳」、「略過播放清單錯誤影片」、「4 位數自動編號（`0001 - 標題`）」開關。
-- **Cookies 驗證支援**：自動偵測同目錄 `cookies.txt`，或選擇從 Chrome / Edge / Firefox 瀏覽器讀取 Cookies，或手動指定檔案。
-- **即時進度與日誌**：背景執行 `ytdlp.exe`（隱藏 CMD 黑窗），即時解析百分比進度條與輸出詳細日誌。
-- **一鍵檢查更新**：點擊介面內的 **「檢查更新 ytdlp.exe」** 即可執行 `ytdlp.exe -U`。
+- **原生 `wgpu`（DirectX 12）渲染與防閃爍設計**：擺脫 OpenGL 在 Windows 11 下的緩衝區交替閃爍問題，背景任務僅透過 `mpsc` 訊息事件驅動重繪（閒置零佔用）。
+- **Windows 11 亮／暗色主題跟隨**：透過 `eframe` 系統主題整合與 Windows 登錄檔 `AppsUseLightTheme` 雙重偵測自動切換亮暗配色，並可在右上角一鍵切換（跟隨系統／亮色／暗色）。
+- **自動環境初始化與一鍵更新**：
+  - 啟動時自動檢查同目錄 `ytdlp.exe` 與 `ffmpeg\bin\ffmpeg.exe`，若缺少則透過 `rustls` HTTPS 直連 GitHub 官方發布頁下載與解壓。
+  - 內建「檢查更新 `ytdlp.exe`」按鈕（執行 `ytdlp.exe -U`）。
+- **起動自動 UAC 提權與專屬圖示**：透過 `build.rs` 嵌入多尺寸應用程式圖示與 Windows `requireAdministrator` Manifest，放置於任何受保護目錄皆可正常初始化與更新依賴。
+- **繁體中文介面與完整字型**：啟動自動載入 Windows 系統「微軟正黑體（`msjh.ttc`）」，杜絕方塊字與編碼亂碼。
 
 ---
 
-## 目錄結構規範
+## 快速上手（推薦：下載 Release 單一執行檔）
 
-程式會以 `YTDownloader.exe` 所在目錄為基準管理依賴元件：
+一般使用者無需安裝任何程式或手動設定環境變數：
+
+1. 前往本專案的 **[Releases 頁面](https://github.com/hmy0901/YTDownloader/releases)** 下載最新版的 `YTDownloader.exe`。
+2. 將 `YTDownloader.exe` 放至任意資料夾並雙擊執行（跳出 UAC 權限提示時請點選「是」）。
+3. **首次啟動自動配置**：程式會自動從 GitHub 官方下載：
+   - [`yt-dlp/yt-dlp`](https://github.com/yt-dlp/yt-dlp) 最新版 `yt-dlp.exe`（儲存為同目錄 `ytdlp.exe`）
+   - [`BtbN/FFmpeg-Builds`](https://github.com/BtbN/FFmpeg-Builds) Windows 64-bit GPL 壓縮包（自動提取 `ffmpeg.exe` 與 `ffprobe.exe` 至 `ffmpeg\bin\`）
+4. （選用）點擊介面右上角 **「建立桌面捷徑」**，即可於桌面建立 `YTDownloader.lnk`。
+
+---
+
+## 介面與功能說明
+
+```text
++-------------------------------------------------------------------------------+
+| YTDownloader v7.2   ● ytdlp.exe 就緒   ● ffmpeg 就緒   [主題] [桌面捷徑] [更新] |
++-------------------------------------------------------------------------------+
+| YouTube 網址（支援單一影片、播放清單，可換行輸入多筆）                              |
+| [ https://www.youtube.com/watch?v=...                                       ] |
++-------------------------------------------------------------------------------+
+| 下載模式與格式                                                                 |
+| (●) 音訊下載   ( ) 影音下載   ( ) 僅下載字幕 (.srt)                             |
+| 音訊格式: [mp3 v]   音質: [192k v]                                             |
++-------------------------------------------------------------------------------+
+| 輸出與進階選項                                                                 |
+| 輸出資料夾: [ C:\Users\<Name>\Downloads\YTDownloader       ] [瀏覽...] [開啟]  |
+| 子資料夾: [ 留空依播放清單自動分類 ]   Cookies: [ 自動偵測 cookies.txt v ]       |
+| [✓] 自動編號  位數: [4 位數 (0001) v]  起始: [ 1 ]  [✓] 斷線續傳  [✓] 略過錯誤   |
++-------------------------------------------------------------------------------+
+| [  開始下載  ]   [==================== 100% 下載完成！ ====================]   |
+| 執行日誌                                                           [清除日誌]  |
+| [開始] 共 1 個目標網址，輸出至: ...                                             |
++-------------------------------------------------------------------------------+
+```
+
+### 支援模式與自訂選項一覽
+
+| 項目 | 支援選項與說明 |
+| --- | --- |
+| **網址輸入** | 支援單一影片、播放清單、多行批次網址，原生傳遞參數，完整保留 `&`、`!` 等特殊字元。 |
+| **音訊下載** | • **格式**：`mp3`、`m4a`、`flac`、`wav`、`opus`<br>• **音質**：`128k`、`192k`、`256k`、`320k`、`無損 / 最佳 (0)` 或自訂位元率<br>• 自動嵌入中繼資料與封面圖（`wav` 除外）。 |
+| **影音下載** | • **封裝容器**：`mp4`、`mkv`、`webm`<br>• **畫質上限**：`最高畫質 (不限)`、`2160p (4K)`、`1440p (2K)`、`1080p`、`720p`、`480p`（自動對應 `-f "bv*[height<=H]+ba/b[height<=H]"` 與 `-S "res:H"`）。 |
+| **僅下載字幕** | 自動下載 `zh-TW,zh-Hant,zh,en` 官方或自動產生字幕，並透過 FFmpeg 轉換為 `.srt` 格式。 |
+| **自動編號** | 支援開關自動編號，並可選擇 **2～5 位數**（`01`、`001`、`0001`、`00001`）及 **自訂起始編號**（`--autonumber-start`）。 |
+| **檔名與路徑安全** | 預設輸出至 `%USERPROFILE%\Downloads\YTDownloader`，單一影片不產生 `NA` 資料夾；全面啟用 `--windows-filenames` 與 `--trim-filenames 180` 防止非法字元與超長路徑。 |
+| **Cookies 驗證** | 自動偵測同目錄 `cookies.txt`，或選擇從 **Chrome / Edge / Firefox** 讀取，亦可手動選取自訂 `.txt` 檔。 |
+
+---
+
+## 目錄結構
 
 ```text
 YTDownloader/
-├── YTDownloader.exe   (主程式)
-├── cookies.txt        (選填，若存在將自動套用)
-├── ytdlp.exe          (啟動時自動下載)
+├── assets/
+│   ├── icon.ico           # 多尺寸 Windows 應用程式圖示 (16/32/48/256)
+│   └── icon.png           # 視窗／文件圖示
+├── legacy/
+│   ├── install.cmd        # 舊版批次安裝腳本封存
+│   └── ytdlp.cmd          # 舊版批次下載腳本封存
+├── src/
+│   ├── main.rs            # 程式進入點、wgpu 渲染配置、系統主題偵測與中文字型載入
+│   ├── app.rs             # eframe/egui GUI 介面狀態機、事件驅動重繪與主題切換
+│   ├── downloader.rs      # yt-dlp 參數組裝、子程序管理與即時進度解析
+│   └── env_setup.rs       # GitHub 官方直連初始化、zip 解壓、更新與桌面捷徑建立
+├── build.rs               # 透過 winresource 嵌入 .ico 與 UAC requireAdministrator Manifest
+├── Cargo.toml             # Rust 套件相依與 Release 最佳化設定
+└── README.md
+```
+
+執行時（位於 `YTDownloader.exe` 同層目錄）：
+
+```text
+<執行目錄>/
+├── YTDownloader.exe       # 單一主程式
+├── cookies.txt            # (選填) 存在時自動載入
+├── ytdlp.exe              # 啟動時自動下載
 └── ffmpeg/
     └── bin/
-        ├── ffmpeg.exe (啟動時自動下載解壓)
+        ├── ffmpeg.exe     # 啟動時自動下載解壓
         └── ffprobe.exe
 ```
 
-> [!NOTE]
-> 舊版批次腳本（`install.cmd`、`ytdlp.cmd`）已封存於本儲存庫的 [`legacy/`](legacy/) 資料夾中。
-
 ---
 
-## 從原始碼自行編譯
+## 從原始碼手動編譯
 
-需要 Rust 工具鏈（建議 Windows GNU/LLVM 或 MSVC 環境）：
+### 環境需求
+- [Rust 工具鏈](https://www.rust-lang.org/)（Windows 建議 `x86_64-pc-windows-msvc` 或 `x86_64-pc-windows-gnullvm` 搭配 LLVM-MinGW `windres`）
+
+### 編譯與測試指令
 
 ```powershell
+# 執行單元測試
+cargo test
+
+# 編譯 Release 單一執行檔
 cargo build --release
 ```
 
-編譯完成後的單一執行檔位於 `target/release/YTDownloader.exe`。
+編譯產物將輸出於 `target\release\YTDownloader.exe`。
 
 ---
 
-## 版本演進紀錄
+## 版本演進歷程
 
-| 版本 | 發布日期 | 架構 / 核心 | 主要變更內容 |
+| 版本 | 發布日期 | 核心架構 | 主要更新重點 |
 | --- | --- | --- | --- |
-| **V7.1** | 2026-12-04 | Rust (`eframe` + `rustls`) | • 啟用 `ureq` `rustls` TLS 後端，修復 GitHub HTTPS 自動下載失敗問題<br>• 優化介面重繪節流（僅於收到背景訊息或忙碌時節流重繪），消除畫面閃爍與初始化失敗自動重試<br>• 設計並嵌入多尺寸應用程式圖示（`assets/icon.ico`、`icon.png`）至執行檔資源與視窗／工作列<br>• 透過 `build.rs` 嵌入 Windows UAC Manifest（`requireAdministrator`），啟動自動提權確保寫入權限 |
-| **V7.0** | 2026-12-04 | Rust (`eframe`) GUI | • 全面重寫為純 Rust 單一執行檔 GUI，移除對 `.cmd` 腳本的依賴<br>• 內建從 GitHub 官方自動下載 `ytdlp.exe` 與 `ffmpeg` 初始化機制<br>• 新增最高畫質不轉檔、僅下載 `.srt` 字幕、瀏覽器／檔案 Cookies 支援、即時進度條與桌面捷徑建立按鈕 |
+| **V7.2** | 2026-12-04 | Rust (`eframe` + `wgpu`) | • 切換至 `wgpu`（DirectX 12）後端並優化重繪邏輯，徹底根治 Win11 畫面閃爍<br>• 支援跟隨 Windows 11 系統亮／暗色主題與手動切換按鈕<br>• 擴充自動編號位數（2～5 位）與起始值、多種音訊格式（mp3/m4a/flac/wav/opus）與音質、影音封裝格式（mp4/mkv/webm）與畫質上限（4K/2K/1080p/720p/480p） |
+| **V7.1** | 2026-12-04 | Rust (`eframe` + `rustls`) | • 啟用 `ureq` `rustls` TLS 後端修復 HTTPS 下載、節流重繪、嵌入專屬應用程式圖示與自動 UAC 提權 Manifest |
+| **V7.0** | 2026-12-04 | Rust (`eframe`) | • 全面重構為純 Rust 單一執行檔 GUI，內建 GitHub 官方直連自動下載 `ytdlp.exe` 與 `ffmpeg`、桌面捷徑建立、Cookies 與字幕下載支援 |
 | **V6.0** | 2026-02-22 | Batch + `yt-dlp 2026.02.04` | • 啟動自動 `ytdlp.exe -U`、輸出 4 位數自動編號、繁中語系參數與雙引號路徑修正 |
 | **V4.0** | 2025-06-16 | Batch + `yt-dlp 2025.06.09` | • 更新內建 `ytdlp.exe` 至 `2025.06.09` |
 | **V3.0** | 2025-04-26 | Batch + `yt-dlp 2025.03.31` | • 改用 `%~dp0` 可攜式路徑並由 `install.cmd` 動態產生桌面啟動器 |
 | **V2.0** | 2024-09-22 | Batch + `yt-dlp 2024.08.06` | • 初始發布版本（`C:\ytdlp\`），支援 MP3 / MP4 下載與封面中繼資料嵌入 |
+
+---
+
+## 合規與版權免責聲明
+
+- 本工具僅作為 `yt-dlp` 與 `FFmpeg` 的本機圖形介面操作輔助工具，**僅供個人合法授權備份、學術研究或無版權／創用 CC（Creative Commons）影音內容下載使用**。
+- 請務必遵守 YouTube 服務條款及您所在地區的著作權相關法規；切勿將本工具用於未經授權的版權內容散佈或任何商業侵權用途。使用者需自行承擔使用本軟體所產生之一切法律責任。
+- 第三方組件版權分屬原專案所有：[yt-dlp](https://github.com/yt-dlp/yt-dlp)（Unlicense）、[FFmpeg](https://ffmpeg.org/)（GPL/LGPL）。

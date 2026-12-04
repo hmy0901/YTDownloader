@@ -6,6 +6,25 @@ mod env_setup;
 
 use eframe::egui;
 
+pub fn is_windows_light_theme() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let personalize = hkcu
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+            .ok()?;
+        let val: u32 = personalize.get_value("AppsUseLightTheme").ok()?;
+        Some(val != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 fn setup_chinese_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let candidate_paths = [
@@ -38,8 +57,8 @@ fn setup_chinese_fonts(ctx: &egui::Context) {
 
 fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([760.0, 660.0])
-        .with_min_inner_size([620.0, 520.0]);
+        .with_inner_size([780.0, 690.0])
+        .with_min_inner_size([640.0, 540.0]);
 
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
@@ -47,13 +66,18 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport,
+        renderer: eframe::Renderer::Wgpu,
+        vsync: true,
+        centered: true,
         ..Default::default()
     };
 
     eframe::run_native(
-        "YTDownloader v7.1",
+        "YTDownloader v7.2",
         options,
         Box::new(|cc| {
+            cc.egui_ctx
+                .options_mut(|o| o.theme_preference = egui::ThemePreference::System);
             setup_chinese_fonts(&cc.egui_ctx);
             Ok(Box::new(app::YtDownloaderApp::new(cc)))
         }),
