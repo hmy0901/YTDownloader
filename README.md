@@ -35,7 +35,7 @@
 
 一般使用者無需安裝任何程式或手動設定環境變數：
 
-1. 前往本專案的 **[Releases 頁面](https://github.com/hmy0901/YTDownloader/releases)** 下載最新版的 `YTDownloader-v7.3-win64.zip`（推薦，可降低瀏覽器對裸 `.exe` 的攔截）並解壓出 `YTDownloader.exe`。
+1. 前往本專案的 **[Releases 頁面](https://github.com/hmy0901/YTDownloader/releases)** 直接下載最新版的單一執行檔 `YTDownloader.exe`。
 2. 將 `YTDownloader.exe` 放至任意資料夾並雙擊執行（跳出 UAC 權限提示時請點選「是」）。
    > [!TIP]
    > 若遇到 Windows SmartScreen 藍色保護警告視窗（因本開源工具未購買商業程式碼簽章憑證），可透過以下任一方式放行：
@@ -146,7 +146,7 @@ cargo build --release
 
 | 版本 | 發布日期 | 核心架構 | 主要更新重點 |
 | --- | --- | --- | --- |
-| **V7.3** | 2026-12-04 | Rust (`eframe` + `wgpu`) | • 編號規則升級為快速選單 +「自訂規則...」輸入框與即時檔名預覽（含 `--autonumber-start`）<br>• 補齊常用音訊格式（`mp3/m4a/aac/flac/wav/opus/ogg/alac`）與影音容器（`mp4/mkv/webm/mov/avi/flv`），無損自動略過 kbps 並嚴格區分封面嵌入支援<br>• 補齊 Windows PE 版本與廠商中繼資料，改以 `YTDownloader-v7.3-win64.zip` 封裝發布降低 SmartScreen 誤報 |
+| **V7.3** | 2026-12-04 | Rust (`eframe` + `wgpu`) | • 編號規則升級為快速選單 +「自訂規則...」輸入框與即時檔名預覽（含 `--autonumber-start`）<br>• 補齊常用音訊格式（`mp3/m4a/aac/flac/wav/opus/ogg/alac`）與影音容器（`mp4/mkv/webm/mov/avi/flv`），無損自動略過 kbps 並嚴格區分封面嵌入支援<br>• 補齊 Windows PE 版本與廠商中繼資料（`ProductName`、`FileDescription`、`OriginalFilename`、`CompanyName`）降低 SmartScreen 誤判風險 |
 | **V7.2** | 2026-12-04 | Rust (`eframe` + `wgpu`) | • 切換至 `wgpu`（DirectX 12）後端並優化重繪邏輯，徹底根治 Win11 畫面閃爍<br>• 支援跟隨 Windows 11 系統亮／暗色主題與手動切換按鈕<br>• 擴充自動編號位數（2～5 位）與起始值、多種音訊格式（mp3/m4a/flac/wav/opus）與音質、影音封裝格式（mp4/mkv/webm）與畫質上限（4K/2K/1080p/720p/480p） |
 | **V7.1** | 2026-12-04 | Rust (`eframe` + `rustls`) | • 啟用 `ureq` `rustls` TLS 後端修復 HTTPS 下載、節流重繪、嵌入專屬應用程式圖示與自動 UAC 提權 Manifest |
 | **V7.0** | 2026-12-04 | Rust (`eframe`) | • 全面重構為純 Rust 單一執行檔 GUI，內建 GitHub 官方直連自動下載 `ytdlp.exe` 與 `ffmpeg`、桌面捷徑建立、Cookies 與字幕下載支援 |
