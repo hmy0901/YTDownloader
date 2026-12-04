@@ -628,7 +628,7 @@ impl eframe::App for YtDownloaderApp {
         egui::TopBottomPanel::top("header_panel").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.heading("YTDownloader v7.4.2");
+                ui.heading("YTDownloader v7.4.3");
                 ui.add_space(10.0);
 
                 let yt_color = if self.ytdlp_ok {

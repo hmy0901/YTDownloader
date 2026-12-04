@@ -622,13 +622,24 @@ pub fn preview_filename(config: &DownloadConfig) -> String {
 }
 
 pub fn build_paths_arg(config: &DownloadConfig) -> String {
-    let base = config.output_dir.to_string_lossy();
-    let base = base.trim_end_matches(['\\', '/']);
+    let raw = config.output_dir.to_string_lossy();
+    let trimmed = raw.trim_end_matches(['\\', '/']);
+    if trimmed.ends_with(':') {
+        format!(r"{trimmed}\")
+    } else if trimmed.is_empty() {
+        raw.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn build_output_arg(config: &DownloadConfig) -> String {
+    let filename_template = resolve_filename_template(config);
     let sub = sanitize_windows_text(config.custom_subfolder.trim());
     if sub.is_empty() {
-        format!(r"{base}\%(playlist_title|)s")
+        format!(r"%(playlist_title|.)s\{filename_template}")
     } else {
-        format!(r"{base}\{sub}")
+        format!(r"{sub}\{filename_template}")
     }
 }
 
@@ -636,7 +647,7 @@ pub fn build_ytdlp_args(config: &DownloadConfig, urls: &[String]) -> (Vec<String
     let mut notes = Vec::new();
     let ffmpeg_dir = ffmpeg_bin_dir(&config.base_dir);
     let paths_arg = build_paths_arg(config);
-    let filename_template = resolve_filename_template(config);
+    let output_arg = build_output_arg(config);
 
     let mut args: Vec<String> = vec![
         "--newline".to_string(),
@@ -645,7 +656,7 @@ pub fn build_ytdlp_args(config: &DownloadConfig, urls: &[String]) -> (Vec<String
         "-P".to_string(),
         paths_arg,
         "-o".to_string(),
-        filename_template,
+        output_arg,
         "--ffmpeg-location".to_string(),
         ffmpeg_dir.to_string_lossy().to_string(),
         "--windows-filenames".to_string(),
@@ -1246,27 +1257,24 @@ mod tests {
         let mut cfg = sample_config();
         cfg.naming_preset = NamingRulePreset::Autonumber3;
 
-        // Default: empty custom_subfolder -> -P "<output_dir>\%(playlist_title|)s", -o pure filename
+        // Default: -P is pure physical root dir, -o uses %(playlist_title|.)s\<filename>
         let (args, _) = build_ytdlp_args(&cfg, &urls);
-        assert!(args.windows(2).any(|w| {
-            w == [
-                "-P",
-                r"C:\Users\Test\Downloads\YTDownloader\%(playlist_title|)s",
-            ]
-        }));
         assert!(args
             .windows(2)
-            .any(|w| w == ["-o", "%(autonumber)03d - %(title)s.%(ext)s"]));
+            .any(|w| { w == ["-P", r"C:\Users\Test\Downloads\YTDownloader"] }));
+        assert!(args.windows(2).any(|w| {
+            w == ["-o", r"%(playlist_title|.)s\%(autonumber)03d - %(title)s.%(ext)s"]
+        }));
         assert!(!args.contains(&"--output".to_string()));
 
-        // Custom subfolder -> -P "<output_dir>\<sub_folder>"
+        // Custom subfolder -> -P stays pure root dir, -o uses <sub_folder>\<filename>
         cfg.custom_subfolder = "MyPodcast/Test".to_string();
         let (args_sub, _) = build_ytdlp_args(&cfg, &urls);
-        assert!(args_sub.windows(2).any(|w| {
-            w == ["-P", r"C:\Users\Test\Downloads\YTDownloader\MyPodcastTest"]
-        }));
         assert!(args_sub
             .windows(2)
-            .any(|w| w == ["-o", "%(autonumber)03d - %(title)s.%(ext)s"]));
+            .any(|w| { w == ["-P", r"C:\Users\Test\Downloads\YTDownloader"] }));
+        assert!(args_sub.windows(2).any(|w| {
+            w == ["-o", r"MyPodcastTest\%(autonumber)03d - %(title)s.%(ext)s"]
+        }));
     }
 }
