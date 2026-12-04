@@ -1,7 +1,8 @@
 # Extracted temporary folder
 _extracted_tmp/
 
-# Executables & bundled binaries
+# Rust build artifacts & binaries
+target/
 *.exe
 ffmpeg/
 ytdlp.exe
@@ -12,5 +13,6 @@ yt-dlp.exe
 *.mp4
 *.m4a
 *.webm
+*.srt
 *.part
 *.ytdl

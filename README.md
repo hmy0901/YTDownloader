@@ -1,63 +1,78 @@
 # YTDownloader
 
-一個輕量級的 Windows 批次腳本（`.cmd`）YouTube 下載工具，基於 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 與 [FFmpeg](https://ffmpeg.org/) 製作，支援單曲／播放清單下載為 **MP3**（可自訂音質、自動嵌入封面與中繼資料）或 **MP4** 影片格式。
+一個輕量級、免安裝、單一執行檔的 Windows 圖形介面（GUI）YouTube 下載工具，自 **V7.0** 起全面以 **Rust + eframe (egui)** 重構，並由 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 與 [FFmpeg](https://ffmpeg.org/) 提供核心下載與轉檔支援。
 
 ---
 
-## 快速開始（推薦：下載 Release 懶人包）
+## 快速開始（推薦：下載 Release 單一執行檔）
 
-一般使用者無需自行設定環境或下載依賴工具，直接前往本專案的 **[Releases 頁面](https://github.com/hmy0901/YTDownloader/releases)** 下載最新版本的自解壓安裝檔（例如 `YTDownloader_V6.exe`）：
+自 V7.0 起，您不再需要下載上百 MB 的壓縮包：
 
-1. 下載最新的 `YTDownloader_V6.exe`。
-2. 執行自解壓檔並解壓至任意資料夾（懶人包已內建 `ytdlp.exe` 與 `ffmpeg`）。
-3. 執行資料夾內的 `install.cmd`，即可在桌面建立 `YTDownloader.cmd` 捷徑（亦可選擇直接執行或移除）。
-4. 雙擊桌面的 `YTDownloader.cmd`，選擇 `1.Run` 即可開始下載！
-
-> [!NOTE]
-> 自 `V6` 起，每次啟動 `ytdlp.cmd` 時會自動執行 `ytdlp.exe -U` 檢查並更新 yt-dlp 至最新版本，以確保 YouTube 下載相容性。
-
----
-
-## 腳本功能說明
-
-本儲存庫僅包含純淨的批次檔原始碼（不包含大型二進位執行檔）：
-
-| 檔案名稱 | 說明 |
-| --- | --- |
-| `ytdlp.cmd` | **主下載腳本**：啟動時自動更新 `ytdlp.exe`（V6+），提供互動式選單選擇下載格式（`1.mp3` / `2.mp4`）、輸入 YouTube 網址與自訂儲存資料夾名稱（留空則預設以播放清單名稱建立資料夾）。支援自動編號（`%(autonumber)04d`）、封面嵌入（`--embed-thumbnail`）、中繼資料寫入（`--add-metadata`）及繁體中文優先語言參數。 |
-| `install.cmd` | **安裝／捷徑建立腳本**：在執行時動態產生綁定當前路徑（`%~dp0`）的 `YTDownloader.cmd` 並複製到使用者桌面（`%userprofile%\desktop\YTDownloader.cmd`），提供「執行（Run）」與「移除（UnInstall）」選項。 |
+1. 前往 **[Releases 頁面](https://github.com/hmy0901/YTDownloader/releases)** 下載最新版的輕量級 `YTDownloader.exe`（僅約 3.8 MB）。
+2. 將 `YTDownloader.exe` 放在任意資料夾後直接雙擊執行（無黑框、免安裝）。
+3. **自動初始化環境**：首次啟動若偵測到同目錄缺少 `ytdlp.exe` 或 `ffmpeg\bin\ffmpeg.exe`，程式會自動顯示進度條並從 GitHub 官方直連下載：
+   - `yt-dlp/yt-dlp` 官方最新 `yt-dlp.exe`（存為同目錄 `ytdlp.exe`）
+   - `BtbN/FFmpeg-Builds` 官方 Windows 64-bit GPL 壓縮包（自動提取 `ffmpeg.exe` 與 `ffprobe.exe` 至 `ffmpeg\bin\`）
+4. 如需桌面捷徑，可直接點擊介面右上角的 **「建立桌面捷徑」** 按鈕。
 
 ---
 
-## 從原始碼手動部署（進階使用者）
+## V7.0 Rust GUI 核心功能
 
-若您想直接使用本儲存庫的 `.cmd` 腳本，請自行準備以下依賴並依目錄結構擺放：
+- **繁體中文原生介面**：內建載入 Windows 微軟正黑體（`msjh.ttc`），無中文亂碼或方塊字問題。
+- **多模式下載**：
+  - **MP3 音訊**：支援 `192k`、`320k` 或自訂位元率，自動嵌入封面與中繼資料。
+  - **MP4 影音封裝**：下載並封裝為 `.mp4`，自動嵌入封面與中繼資料。
+  - **純下載最高畫質（不轉檔）**：使用 `-f "bv*+ba/b"` 保留原始最佳畫質串流。
+  - **僅下載字幕（`.srt`）**：自動抓取繁體中文／中文／英文官方或自動字幕並轉換為 `.srt`。
+- **批次與容錯設計**：
+  - 支援多行網址貼上（完整保留 `&`、`!` 等特殊字元不截斷）。
+  - 預設輸出至 `%USERPROFILE%\Downloads\YTDownloader`，單一影片不會產生 `NA` 資料夾，並自動啟用 `--windows-filenames` 與檔名長度保護。
+  - 內建「斷線續傳」、「略過播放清單錯誤影片」、「4 位數自動編號（`0001 - 標題`）」開關。
+- **Cookies 驗證支援**：自動偵測同目錄 `cookies.txt`，或選擇從 Chrome / Edge / Firefox 瀏覽器讀取 Cookies，或手動指定檔案。
+- **即時進度與日誌**：背景執行 `ytdlp.exe`（隱藏 CMD 黑窗），即時解析百分比進度條與輸出詳細日誌。
+- **一鍵檢查更新**：點擊介面內的 **「檢查更新 ytdlp.exe」** 即可執行 `ytdlp.exe -U`。
 
-1. **yt-dlp**：下載 Windows 版 `yt-dlp.exe`，將其**重新命名為 `ytdlp.exe`** 並放在與 `ytdlp.cmd` 相同的目錄下。
-2. **FFmpeg**：下載 Windows 版 FFmpeg（含 `ffmpeg.exe`、`ffprobe.exe`），放置在同目錄下的 `ffmpeg\bin\` 資料夾內。
+---
 
-預期的目錄結構如下：
+## 目錄結構規範
+
+程式會以 `YTDownloader.exe` 所在目錄為基準管理依賴元件：
 
 ```text
 YTDownloader/
-├── install.cmd
-├── ytdlp.cmd
-├── ytdlp.exe          (請自行下載 yt-dlp.exe 並改名)
+├── YTDownloader.exe   (主程式)
+├── cookies.txt        (選填，若存在將自動套用)
+├── ytdlp.exe          (啟動時自動下載)
 └── ffmpeg/
     └── bin/
-        ├── ffmpeg.exe (請自行下載並放置)
+        ├── ffmpeg.exe (啟動時自動下載解壓)
         └── ffprobe.exe
 ```
 
-準備完成後，直接執行 `ytdlp.cmd` 或透過 `install.cmd` 建立桌面啟動器即可使用。
+> [!NOTE]
+> 舊版批次腳本（`install.cmd`、`ytdlp.cmd`）已封存於本儲存庫的 [`legacy/`](legacy/) 資料夾中。
+
+---
+
+## 從原始碼自行編譯
+
+需要 Rust 工具鏈（建議 Windows GNU/LLVM 或 MSVC 環境）：
+
+```powershell
+cargo build --release
+```
+
+編譯完成後的單一執行檔位於 `target/release/YTDownloader.exe`。
 
 ---
 
 ## 版本演進紀錄
 
-| 版本 | 發布日期 | 內建 yt-dlp 版本 | 主要變更內容 |
+| 版本 | 發布日期 | 架構 / 核心 | 主要變更內容 |
 | --- | --- | --- | --- |
-| **V6.0** | 2026-02-22 | `2026.02.04` | • 啟動時自動執行 `ytdlp.exe -U` 更新至最新版<br>• 輸出檔名加入 4 位數自動編號（`%(autonumber)04d - %(title)s`）<br>• 加入 `--extractor-args "youtube:lang=zh-TW,zh-Hant,zh,en"` 語系參數<br>• 統一使用雙引號包覆 `%~dp0` 路徑，修正路徑含空白字元時的相容性問題 |
-| **V4.0** | 2025-06-16 | `2025.06.09` | • 腳本與 V3 相同，更新內建 `ytdlp.exe` 至 `2025.06.09` |
-| **V3.0** | 2025-04-26 | `2025.03.31` | • 移除寫死的 `C:\ytdlp\` 路徑，改用 `%~dp0` 支援任意資料夾可攜式部署<br>• 改由 `install.cmd` 動態產生桌面啟動器 `YTDownloader.cmd` |
-| **V2.0** | 2024-09-22 | `2024.08.06` | • 初始發布版本（預設安裝於 `C:\ytdlp\`），支援 MP3（192k / 320k / 自訂音質）與 MP4 下載、封面與中繼資料嵌入 |
+| **V7.0** | 2026-12-04 | Rust (`eframe`) GUI | • 全面重寫為純 Rust 單一執行檔 GUI，移除對 `.cmd` 腳本的依賴<br>• 內建從 GitHub 官方自動下載 `ytdlp.exe` 與 `ffmpeg` 初始化機制<br>• 新增最高畫質不轉檔、僅下載 `.srt` 字幕、瀏覽器／檔案 Cookies 支援、即時進度條與桌面捷徑建立按鈕 |
+| **V6.0** | 2026-02-22 | Batch + `yt-dlp 2026.02.04` | • 啟動自動 `ytdlp.exe -U`、輸出 4 位數自動編號、繁中語系參數與雙引號路徑修正 |
+| **V4.0** | 2025-06-16 | Batch + `yt-dlp 2025.06.09` | • 更新內建 `ytdlp.exe` 至 `2025.06.09` |
+| **V3.0** | 2025-04-26 | Batch + `yt-dlp 2025.03.31` | • 改用 `%~dp0` 可攜式路徑並由 `install.cmd` 動態產生桌面啟動器 |
+| **V2.0** | 2024-09-22 | Batch + `yt-dlp 2024.08.06` | • 初始發布版本（`C:\ytdlp\`），支援 MP3 / MP4 下載與封面中繼資料嵌入 |

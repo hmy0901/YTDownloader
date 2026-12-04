@@ -1,0 +1,17 @@
+[package]
+name = "YTDownloader"
+version = "7.0.0"
+edition = "2021"
+description = "Lightweight Windows GUI YouTube downloader powered by yt-dlp and FFmpeg"
+
+[dependencies]
+eframe = "0.29"
+rfd = "0.15"
+ureq = { version = "2.10", default-features = false, features = ["native-tls"] }
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
