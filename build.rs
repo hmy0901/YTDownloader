@@ -10,8 +10,8 @@ fn main() {
         res.set("OriginalFilename", "YTDownloader.exe");
         res.set("InternalName", "YTDownloader");
         res.set("CompanyName", "hmy0901");
-        res.set("FileVersion", "7.5.0.0");
-        res.set("ProductVersion", "7.5.0.0");
+        res.set("FileVersion", "7.6.0.0");
+        res.set("ProductVersion", "7.6.0.0");
         res.set("LegalCopyright", "Copyright (C) 2024-2026 hmy0901");
 
         // Use requireAdministrator in release builds; keep asInvoker in debug/test so `cargo test` runs unprivileged.

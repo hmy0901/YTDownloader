@@ -6,10 +6,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
+use eframe::egui::{self, Color32, RichText, Stroke};
+
+use crate::theme::{self, Palette, PillState};
 
 use crate::downloader::{
-    compile_modular_template, default_modular_blocks, preview_filename, resume_all_processes,
+    compile_modular_template, default_modular_blocks, parse_urls, preview_filename,
+    resume_all_processes,
     sanitize_windows_text, start_download, stop_all_processes, suspend_all_processes, AudioFormat,
     AudioQuality, CookieSource, DateFormat, DateSource, DownloadConfig, DownloadMode, NamingBlock,
     NamingBlockItem, NamingRulePreset, NumberSeqSource, TimeFormat, TimeSource, VideoContainer,
@@ -181,11 +184,7 @@ impl YtDownloaderApp {
         if last_applied == Some(target_dark) {
             return last_applied;
         }
-        ctx.set_visuals(if target_dark {
-            egui::Visuals::dark()
-        } else {
-            egui::Visuals::light()
-        });
+        crate::theme::apply(ctx, target_dark);
         Some(target_dark)
     }
 
@@ -325,7 +324,7 @@ impl YtDownloaderApp {
         }
     }
 
-    fn show_modular_editor_window(&mut self, ctx: &egui::Context) {
+    fn show_modular_editor_window(&mut self, ctx: &egui::Context, pal: Palette) {
         let mut is_open = self.modular_editor_open;
         let mut close_clicked = false;
         let preview_snapshot = preview_filename(&self.build_current_config());
@@ -410,7 +409,18 @@ impl YtDownloaderApp {
                         }
 
                         for (idx, item) in self.modular_blocks.iter_mut().enumerate() {
-                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                            let card_fill = if item.enabled {
+                                pal.bg
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            egui::Frame::none()
+                                .fill(card_fill)
+                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                .rounding(8.0)
+                                .inner_margin(egui::Margin::same(10.0))
+                                .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
                                 ui.horizontal_wrapped(|ui| {
                                     // Enable/Disable checkbox at far left
                                     ui.checkbox(&mut item.enabled, "")
@@ -613,8 +623,14 @@ impl YtDownloaderApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("套用並關閉").strong())
-                                .min_size(egui::vec2(110.0, 28.0)),
+                            egui::Button::new(
+                                egui::RichText::new("套用並關閉")
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(pal.accent)
+                            .rounding(6.0)
+                            .min_size(egui::vec2(120.0, 32.0)),
                         )
                         .clicked()
                     {
@@ -627,404 +643,453 @@ impl YtDownloaderApp {
     }
 }
 
-impl eframe::App for YtDownloaderApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.sync_theme(ctx);
-        self.handle_high_refresh_motion(ctx);
-        self.poll_worker_messages(ctx);
-
-        if self.modular_editor_open {
-            self.show_modular_editor_window(ctx);
+impl YtDownloaderApp {
+    fn component_state(&self, ok: bool) -> PillState {
+        if ok {
+            PillState::Ready
+        } else if self.env_busy {
+            PillState::Busy
+        } else {
+            PillState::Missing
         }
+    }
 
-        egui::TopBottomPanel::top("header_panel").show(ctx, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.heading("YTDownloader v7.5.0");
-                ui.add_space(10.0);
-
-                let yt_color = if self.ytdlp_ok {
-                    egui::Color32::from_rgb(46, 160, 67)
-                } else {
-                    egui::Color32::from_rgb(218, 54, 51)
-                };
-                ui.colored_label(
-                    yt_color,
-                    if self.ytdlp_ok {
-                        "● ytdlp.exe 就緒"
-                    } else {
-                        "● 缺少 ytdlp.exe"
-                    },
-                );
-
-                let ff_color = if self.ffmpeg_ok {
-                    egui::Color32::from_rgb(46, 160, 67)
-                } else {
-                    egui::Color32::from_rgb(218, 54, 51)
-                };
-                ui.colored_label(
-                    ff_color,
-                    if self.ffmpeg_ok {
-                        "● ffmpeg 就緒"
-                    } else {
-                        "● 缺少 ffmpeg"
-                    },
-                );
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(self.theme_mode.button_label()).clicked() {
-                        self.theme_mode = self.theme_mode.next();
-                        let target_dark = match self.theme_mode {
-                            ThemeMode::Light => false,
-                            ThemeMode::Dark => true,
-                            ThemeMode::System => Self::resolve_system_dark(ctx),
-                        };
-                        self.last_applied_dark =
-                            Self::apply_visuals_if_needed(ctx, self.last_applied_dark, target_dark);
-                    }
-
-                    if ui.button("建立桌面捷徑").clicked() {
-                        match create_desktop_shortcut() {
-                            Ok(lnk) => self.logs.push(format!(
-                                "[捷徑] 已建立桌面捷徑: {}",
-                                lnk.display()
-                            )),
-                            Err(e) => self.logs.push(format!("[錯誤] {e}")),
-                        }
-                    }
-
-                    let can_update = self.ytdlp_ok && !self.update_busy && !self.env_busy;
-                    if ui
-                        .add_enabled(
-                            can_update,
-                            egui::Button::new(if self.update_busy {
-                                "更新中..."
-                            } else {
-                                "檢查更新 ytdlp.exe"
-                            }),
-                        )
-                        .clicked()
-                    {
-                        self.update_busy = true;
-                        update_ytdlp(self.base_dir.clone(), self.tx.clone());
-                    }
-
-                    if (!self.ytdlp_ok || !self.ffmpeg_ok) && !self.env_busy {
-                        if ui.button("補齊環境元件").clicked() {
-                            self.trigger_env_init();
-                        }
-                    }
-                });
-            });
-
-            if self.env_busy || !self.env_label.is_empty() {
-                ui.add_space(4.0);
+    fn show_toolbar(&mut self, ctx: &egui::Context, pal: Palette) {
+        egui::TopBottomPanel::top("header_panel")
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.card)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .inner_margin(egui::Margin::symmetric(16.0, 10.0)),
+            )
+            .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(&self.env_label);
-                    if self.env_busy {
-                        ui.add(egui::ProgressBar::new(self.env_progress).show_percentage());
-                    }
-                });
-            }
-            ui.add_space(4.0);
-        });
+                    ui.label(
+                        RichText::new("YTDownloader v7.6")
+                            .strong()
+                            .size(20.0)
+                            .color(pal.text),
+                    );
+                    ui.add_space(6.0);
+                    let yt = self.component_state(self.ytdlp_ok);
+                    let ff = self.component_state(self.ffmpeg_ok);
+                    theme::status_pill(ui, &pal, "ytdlp.exe", yt);
+                    theme::status_pill(ui, &pal, "ffmpeg", ff);
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            // 1. URL input
-            ui.label(
-                egui::RichText::new("YouTube 網址（支援單一影片、播放清單，可換行輸入多筆）")
-                    .strong(),
-            );
-            ui.add_space(4.0);
-            ui.add(
-                egui::TextEdit::multiline(&mut self.urls_text)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("請貼上 YouTube 影片或播放清單網址..."),
-            );
-
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(6.0);
-
-            // 2. Download mode & format options
-            ui.label(egui::RichText::new("下載模式與格式").strong());
-            ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut self.mode, DownloadMode::Audio, "音訊下載");
-                ui.radio_value(&mut self.mode, DownloadMode::Video, "影音下載");
-                ui.radio_value(
-                    &mut self.mode,
-                    DownloadMode::SubtitlesOnly,
-                    "僅下載字幕 (.srt)",
-                );
-            });
-
-            match self.mode {
-                DownloadMode::Audio => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("音訊格式:");
-                        egui::ComboBox::from_id_salt("audio_format_combo")
-                            .selected_text(self.audio_format.as_str())
-                            .show_ui(ui, |ui| {
-                                for fmt in AudioFormat::ALL {
-                                    ui.selectable_value(
-                                        &mut self.audio_format,
-                                        fmt,
-                                        fmt.as_str(),
-                                    );
-                                }
-                            });
-
-                        ui.add_space(10.0);
-                        if self.audio_format.is_lossless() {
-                            ui.colored_label(
-                                ui.visuals().weak_text_color(),
-                                "音質: 無損格式（自動忽略固定 kbps 設定）",
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(self.theme_mode.button_label()).clicked() {
+                            self.theme_mode = self.theme_mode.next();
+                            let target_dark = match self.theme_mode {
+                                ThemeMode::Light => false,
+                                ThemeMode::Dark => true,
+                                ThemeMode::System => Self::resolve_system_dark(ctx),
+                            };
+                            self.last_applied_dark = Self::apply_visuals_if_needed(
+                                ctx,
+                                self.last_applied_dark,
+                                target_dark,
                             );
-                        } else {
-                            ui.label("音質:");
-                            egui::ComboBox::from_id_salt("audio_quality_combo")
-                                .selected_text(self.audio_quality.label())
-                                .show_ui(ui, |ui| {
-                                    for q in [
-                                        AudioQuality::K128,
-                                        AudioQuality::K192,
-                                        AudioQuality::K256,
-                                        AudioQuality::K320,
-                                        AudioQuality::BestLossless,
-                                        AudioQuality::Custom,
-                                    ] {
-                                        ui.selectable_value(&mut self.audio_quality, q, q.label());
-                                    }
-                                });
+                        }
 
-                            if self.audio_quality == AudioQuality::Custom {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.custom_bitrate)
-                                        .desired_width(56.0),
-                                );
-                                ui.label("K");
+                        if ui.button("建立桌面捷徑").clicked() {
+                            match create_desktop_shortcut() {
+                                Ok(lnk) => self
+                                    .logs
+                                    .push(format!("[捷徑] 已建立桌面捷徑: {}", lnk.display())),
+                                Err(e) => self.logs.push(format!("[錯誤] {e}")),
+                            }
+                        }
+
+                        let can_update = self.ytdlp_ok && !self.update_busy && !self.env_busy;
+                        if ui
+                            .add_enabled(
+                                can_update,
+                                egui::Button::new(if self.update_busy {
+                                    "更新中..."
+                                } else {
+                                    "檢查更新"
+                                }),
+                            )
+                            .clicked()
+                        {
+                            self.update_busy = true;
+                            update_ytdlp(self.base_dir.clone(), self.tx.clone());
+                        }
+
+                        if (!self.ytdlp_ok || !self.ffmpeg_ok) && !self.env_busy {
+                            if ui.button("補齊環境元件").clicked() {
+                                self.trigger_env_init();
                             }
                         }
                     });
-                }
-                DownloadMode::Video => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("封裝格式:");
-                        egui::ComboBox::from_id_salt("video_container_combo")
-                            .selected_text(self.video_container.as_str())
-                            .show_ui(ui, |ui| {
-                                for c in VideoContainer::ALL {
-                                    ui.selectable_value(
-                                        &mut self.video_container,
-                                        c,
-                                        c.as_str(),
-                                    );
-                                }
-                            });
+                });
 
-                        ui.add_space(10.0);
-                        ui.label("畫質上限:");
-                        egui::ComboBox::from_id_salt("video_res_combo")
-                            .selected_text(self.video_resolution.label())
-                            .show_ui(ui, |ui| {
-                                for res in [
-                                    VideoResolution::Best,
-                                    VideoResolution::P2160,
-                                    VideoResolution::P1440,
-                                    VideoResolution::P1080,
-                                    VideoResolution::P720,
-                                    VideoResolution::P480,
-                                ] {
-                                    ui.selectable_value(
-                                        &mut self.video_resolution,
-                                        res,
-                                        res.label(),
-                                    );
-                                }
-                            });
-                    });
-                }
-                DownloadMode::SubtitlesOnly => {
-                    ui.label("自動下載繁體中文／中文／英文官方或自動字幕並轉換為 .srt");
-                }
-            }
-
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(6.0);
-
-            // 3. Output folder & naming rules
-            ui.label(egui::RichText::new("輸出、編號規則與進階選項").strong());
-            ui.horizontal(|ui| {
-                ui.label("輸出資料夾:");
-                let mut out_str = self.output_dir.to_string_lossy().to_string();
-                if ui
-                    .add(egui::TextEdit::singleline(&mut out_str).desired_width(360.0))
-                    .changed()
-                {
-                    self.output_dir = PathBuf::from(out_str);
-                }
-                if ui.button("瀏覽...").clicked() {
-                    if let Some(folder) = rfd::FileDialog::new()
-                        .set_directory(&self.output_dir)
-                        .pick_folder()
-                    {
-                        self.output_dir = folder;
-                    }
-                }
-                if ui.button("開啟資料夾").clicked() {
-                    let _ = std::fs::create_dir_all(&self.output_dir);
-                    let _ = Command::new("explorer").arg(&self.output_dir).spawn();
-                }
-            });
-
-            ui.horizontal_wrapped(|ui| {
-                ui.label("自訂子資料夾 (選填):");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.custom_subfolder)
-                        .desired_width(180.0)
-                        .hint_text("留空則依播放清單自動分類"),
-                );
-
-                ui.add_space(10.0);
-                ui.label("Cookies:");
-                egui::ComboBox::from_id_salt("cookie_combo")
-                    .selected_text(match self.cookie_source {
-                        CookieSource::AutoLocal => "自動偵測 cookies.txt",
-                        CookieSource::None => "不使用",
-                        CookieSource::Chrome => "Chrome 瀏覽器",
-                        CookieSource::Edge => "Edge 瀏覽器",
-                        CookieSource::Firefox => "Firefox 瀏覽器",
-                        CookieSource::CustomFile => "指定 cookies.txt",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.cookie_source,
-                            CookieSource::AutoLocal,
-                            "自動偵測 cookies.txt",
-                        );
-                        ui.selectable_value(&mut self.cookie_source, CookieSource::None, "不使用");
-                        ui.selectable_value(
-                            &mut self.cookie_source,
-                            CookieSource::Chrome,
-                            "Chrome 瀏覽器",
-                        );
-                        ui.selectable_value(
-                            &mut self.cookie_source,
-                            CookieSource::Edge,
-                            "Edge 瀏覽器",
-                        );
-                        ui.selectable_value(
-                            &mut self.cookie_source,
-                            CookieSource::Firefox,
-                            "Firefox 瀏覽器",
-                        );
-                        ui.selectable_value(
-                            &mut self.cookie_source,
-                            CookieSource::CustomFile,
-                            "指定 cookies.txt",
-                        );
-                    });
-
-                if self.cookie_source == CookieSource::CustomFile {
-                    if ui.button("選擇檔案...").clicked() {
-                        if let Some(file) = rfd::FileDialog::new()
-                            .add_filter("Cookies", &["txt"])
-                            .pick_file()
-                        {
-                            self.custom_cookie_file = Some(file);
-                        }
-                    }
-                }
-            });
-
-            ui.horizontal_wrapped(|ui| {
-                ui.label("編號與檔名規則:");
-                egui::ComboBox::from_id_salt("naming_preset_combo")
-                    .selected_text(self.naming_preset.label())
-                    .show_ui(ui, |ui| {
-                        for preset in NamingRulePreset::ALL {
-                            ui.selectable_value(
-                                &mut self.naming_preset,
-                                preset,
-                                preset.label(),
+                if self.env_busy || !self.env_label.is_empty() {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&self.env_label).color(pal.text_weak));
+                        if self.env_busy {
+                            theme::progress_bar(
+                                ui,
+                                &pal,
+                                self.env_progress,
+                                &format!("{:.0}%", self.env_progress * 100.0),
+                                pal.amber,
                             );
                         }
                     });
+                }
+            });
+    }
 
-                if self.naming_preset != NamingRulePreset::Custom
-                    && self.naming_preset.uses_autonumber(&self.modular_blocks)
-                {
-                    ui.label("起始編號:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.autonumber_start)
-                            .range(1..=9999)
-                            .speed(1),
+    fn card_source(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let count = parse_urls(&self.urls_text).len();
+        theme::card(ui, &pal, |ui| {
+            ui.horizontal(|ui| {
+                theme::section_title(ui, &pal, "來源網址");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!self.urls_text.is_empty(), egui::Button::new("清空網址"))
+                        .clicked()
+                    {
+                        self.urls_text.clear();
+                    }
+                    ui.label(
+                        RichText::new(format!("目前偵測到 {count} 筆網址"))
+                            .small()
+                            .color(pal.text_weak),
+                    );
+                });
+            });
+            ui.add_space(4.0);
+            ui.add(
+                egui::TextEdit::multiline(&mut self.urls_text)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::vec2(10.0, 8.0))
+                    .hint_text("請貼上 YouTube 影片或播放清單網址（可換行輸入多筆，每筆獨立編號）..."),
+            );
+        });
+    }
+
+    fn card_mode(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        theme::card(ui, &pal, |ui| {
+            theme::section_title(ui, &pal, "下載模式與影音規格");
+            ui.add_space(4.0);
+            theme::segmented(
+                ui,
+                &pal,
+                &mut self.mode,
+                &[
+                    (DownloadMode::Audio, "音訊下載"),
+                    (DownloadMode::Video, "影音下載"),
+                    (DownloadMode::SubtitlesOnly, "僅下載字幕 (.srt)"),
+                ],
+            );
+            ui.add_space(8.0);
+
+            match self.mode {
+                DownloadMode::Audio => {
+                    egui::Grid::new("audio_grid")
+                        .num_columns(2)
+                        .spacing([16.0, 10.0])
+                        .show(ui, |ui| {
+                            ui.label("音訊格式");
+                            egui::ComboBox::from_id_salt("audio_format_combo")
+                                .width(180.0)
+                                .selected_text(self.audio_format.as_str())
+                                .show_ui(ui, |ui| {
+                                    for fmt in AudioFormat::ALL {
+                                        ui.selectable_value(
+                                            &mut self.audio_format,
+                                            fmt,
+                                            fmt.as_str(),
+                                        );
+                                    }
+                                });
+                            ui.end_row();
+
+                            ui.label("音質");
+                            if self.audio_format.is_lossless() {
+                                ui.label(
+                                    RichText::new("無損格式（自動忽略固定 kbps 設定）")
+                                        .color(pal.text_weak),
+                                );
+                            } else {
+                                ui.horizontal(|ui| {
+                                    egui::ComboBox::from_id_salt("audio_quality_combo")
+                                        .width(180.0)
+                                        .selected_text(self.audio_quality.label())
+                                        .show_ui(ui, |ui| {
+                                            for q in [
+                                                AudioQuality::K128,
+                                                AudioQuality::K192,
+                                                AudioQuality::K256,
+                                                AudioQuality::K320,
+                                                AudioQuality::BestLossless,
+                                                AudioQuality::Custom,
+                                            ] {
+                                                ui.selectable_value(
+                                                    &mut self.audio_quality,
+                                                    q,
+                                                    q.label(),
+                                                );
+                                            }
+                                        });
+                                    if self.audio_quality == AudioQuality::Custom {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.custom_bitrate)
+                                                .desired_width(60.0),
+                                        );
+                                        ui.label("K");
+                                    }
+                                });
+                            }
+                            ui.end_row();
+                        });
+                }
+                DownloadMode::Video => {
+                    egui::Grid::new("video_grid")
+                        .num_columns(2)
+                        .spacing([16.0, 10.0])
+                        .show(ui, |ui| {
+                            ui.label("封裝格式");
+                            egui::ComboBox::from_id_salt("video_container_combo")
+                                .width(180.0)
+                                .selected_text(self.video_container.as_str())
+                                .show_ui(ui, |ui| {
+                                    for c in VideoContainer::ALL {
+                                        ui.selectable_value(
+                                            &mut self.video_container,
+                                            c,
+                                            c.as_str(),
+                                        );
+                                    }
+                                });
+                            ui.end_row();
+
+                            ui.label("畫質上限");
+                            egui::ComboBox::from_id_salt("video_res_combo")
+                                .width(180.0)
+                                .selected_text(self.video_resolution.label())
+                                .show_ui(ui, |ui| {
+                                    for res in [
+                                        VideoResolution::Best,
+                                        VideoResolution::P2160,
+                                        VideoResolution::P1440,
+                                        VideoResolution::P1080,
+                                        VideoResolution::P720,
+                                        VideoResolution::P480,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut self.video_resolution,
+                                            res,
+                                            res.label(),
+                                        );
+                                    }
+                                });
+                            ui.end_row();
+                        });
+                }
+                DownloadMode::SubtitlesOnly => {
+                    ui.label(
+                        RichText::new("自動下載繁體中文／中文／英文官方或自動字幕並轉換為 .srt")
+                            .color(pal.text_weak),
                     );
                 }
+            }
+        });
+    }
 
-                ui.add_space(8.0);
-                ui.checkbox(&mut self.continue_dl, "斷線續傳");
-                ui.checkbox(&mut self.ignore_errors, "略過清單錯誤影片");
+    fn card_output(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let preview = preview_filename(&self.build_current_config());
+        theme::card(ui, &pal, |ui| {
+            theme::section_title(ui, &pal, "輸出路徑、編號規則與進階調度");
+            ui.add_space(4.0);
+
+            egui::Grid::new("output_grid")
+                .num_columns(2)
+                .spacing([16.0, 10.0])
+                .show(ui, |ui| {
+                    ui.label("輸出資料夾");
+                    ui.horizontal(|ui| {
+                        let mut out_str = self.output_dir.to_string_lossy().to_string();
+                        let w = (ui.available_width() - 190.0).clamp(160.0, 520.0);
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut out_str)
+                                    .desired_width(w)
+                                    .margin(egui::vec2(8.0, 5.0)),
+                            )
+                            .changed()
+                        {
+                            self.output_dir = PathBuf::from(out_str);
+                        }
+                        if ui.button("瀏覽...").clicked() {
+                            if let Some(folder) = rfd::FileDialog::new()
+                                .set_directory(&self.output_dir)
+                                .pick_folder()
+                            {
+                                self.output_dir = folder;
+                            }
+                        }
+                        if ui.button("開啟").clicked() {
+                            let _ = std::fs::create_dir_all(&self.output_dir);
+                            let _ = Command::new("explorer").arg(&self.output_dir).spawn();
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label("自訂子資料夾");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.custom_subfolder)
+                            .desired_width(280.0)
+                            .margin(egui::vec2(8.0, 5.0))
+                            .hint_text("留空則依播放清單自動分類"),
+                    );
+                    ui.end_row();
+
+                    ui.label("Cookies");
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt("cookie_combo")
+                            .width(200.0)
+                            .selected_text(match self.cookie_source {
+                                CookieSource::AutoLocal => "自動偵測 cookies.txt",
+                                CookieSource::None => "不使用",
+                                CookieSource::Chrome => "Chrome 瀏覽器",
+                                CookieSource::Edge => "Edge 瀏覽器",
+                                CookieSource::Firefox => "Firefox 瀏覽器",
+                                CookieSource::CustomFile => "指定 cookies.txt",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.cookie_source,
+                                    CookieSource::AutoLocal,
+                                    "自動偵測 cookies.txt",
+                                );
+                                ui.selectable_value(
+                                    &mut self.cookie_source,
+                                    CookieSource::None,
+                                    "不使用",
+                                );
+                                ui.selectable_value(
+                                    &mut self.cookie_source,
+                                    CookieSource::Chrome,
+                                    "Chrome 瀏覽器",
+                                );
+                                ui.selectable_value(
+                                    &mut self.cookie_source,
+                                    CookieSource::Edge,
+                                    "Edge 瀏覽器",
+                                );
+                                ui.selectable_value(
+                                    &mut self.cookie_source,
+                                    CookieSource::Firefox,
+                                    "Firefox 瀏覽器",
+                                );
+                                ui.selectable_value(
+                                    &mut self.cookie_source,
+                                    CookieSource::CustomFile,
+                                    "指定 cookies.txt",
+                                );
+                            });
+                        if self.cookie_source == CookieSource::CustomFile
+                            && ui.button("選擇檔案...").clicked()
+                        {
+                            if let Some(file) = rfd::FileDialog::new()
+                                .add_filter("Cookies", &["txt"])
+                                .pick_file()
+                            {
+                                self.custom_cookie_file = Some(file);
+                            }
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label("編號與檔名規則");
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt("naming_preset_combo")
+                            .width(280.0)
+                            .selected_text(self.naming_preset.label())
+                            .show_ui(ui, |ui| {
+                                for preset in NamingRulePreset::ALL {
+                                    ui.selectable_value(
+                                        &mut self.naming_preset,
+                                        preset,
+                                        preset.label(),
+                                    );
+                                }
+                            });
+
+                        if self.naming_preset == NamingRulePreset::Custom {
+                            if ui.button("設定編號規則...").clicked() {
+                                self.modular_editor_open = true;
+                            }
+                        } else if self.naming_preset.uses_autonumber(&self.modular_blocks) {
+                            ui.label("起始編號");
+                            ui.add(
+                                egui::DragValue::new(&mut self.autonumber_start)
+                                    .range(1..=9999)
+                                    .speed(1),
+                            );
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label("檔名預覽");
+                    ui.label(RichText::new(preview).monospace().color(pal.accent));
+                    ui.end_row();
+                });
+
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(4.0);
+
+            ui.label(RichText::new("調度與容錯").strong().color(pal.text));
+            ui.horizontal(|ui| {
                 ui.checkbox(&mut self.concurrent_downloads, "啟用並行下載");
                 if self.concurrent_downloads {
-                    ui.label("最大並行數:");
+                    ui.label("最大並行數");
                     ui.add(
                         egui::DragValue::new(&mut self.max_concurrent)
                             .range(2..=5)
                             .speed(0.2),
                     );
+                } else {
+                    ui.label(
+                        RichText::new("（預設循序逐一下載，每筆網址獨立編號）")
+                            .small()
+                            .color(pal.text_weak),
+                    );
                 }
             });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.continue_dl, "斷線續傳");
+                ui.add_space(12.0);
+                ui.checkbox(&mut self.ignore_errors, "略過清單錯誤影片");
+            });
+        });
+    }
 
-            if self.naming_preset == NamingRulePreset::Custom {
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(egui::RichText::new("⚙ 設定編號規則...").strong())
-                                .min_size(egui::vec2(140.0, 26.0)),
-                        )
-                        .clicked()
-                    {
-                        self.modular_editor_open = true;
-                    }
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "目前預覽：{}",
-                            preview_filename(&self.build_current_config())
-                        ))
-                        .small()
-                        .color(ui.visuals().hyperlink_color),
-                    );
-                });
-            } else {
-                let preview = preview_filename(&self.build_current_config());
-                ui.label(
-                    egui::RichText::new(format!("預覽：{preview}"))
-                        .small()
-                        .color(ui.visuals().hyperlink_color),
-                );
-            }
-
-            ui.add_space(8.0);
-
-            // 4. Download trigger, pause/stop controls & progress bar
+    fn card_controls(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        theme::card(ui, &pal, |ui| {
             ui.horizontal(|ui| {
                 let can_download =
                     self.ytdlp_ok && self.ffmpeg_ok && !self.download_busy && !self.env_busy;
-                let btn = egui::Button::new(
-                    egui::RichText::new(if self.download_busy {
+                if theme::action_button(
+                    ui,
+                    can_download,
+                    if self.download_busy {
                         "下載進行中..."
                     } else {
                         "開始下載"
-                    })
-                    .size(15.0)
-                    .strong(),
+                    },
+                    pal.accent,
+                    Color32::WHITE,
+                    Stroke::NONE,
                 )
-                .min_size(egui::vec2(115.0, 32.0));
-
-                if ui.add_enabled(can_download, btn).clicked() {
+                .clicked()
+                {
                     self.download_busy = true;
                     self.download_paused = false;
                     self.has_active_process = false;
@@ -1045,18 +1110,22 @@ impl eframe::App for YtDownloaderApp {
 
                 let can_pause = self.download_busy && self.has_active_process;
                 let can_stop = self.download_busy;
-                let pause_label = if self.download_paused {
-                    "繼續下載"
+
+                let (pause_label, pause_fill, pause_fg) = if self.download_paused {
+                    ("繼續下載", pal.blue, Color32::WHITE)
                 } else {
-                    "暫停下載"
+                    ("暫停下載", pal.amber, Color32::from_rgb(40, 30, 0))
                 };
-                if ui
-                    .add_enabled(
-                        can_pause,
-                        egui::Button::new(pause_label).min_size(egui::vec2(82.0, 32.0)),
-                    )
-                    .on_hover_text("暫停／繼續所有進行中的下載任務")
-                    .clicked()
+                if theme::action_button(
+                    ui,
+                    can_pause,
+                    pause_label,
+                    pause_fill,
+                    pause_fg,
+                    Stroke::NONE,
+                )
+                .on_hover_text("暫停／繼續所有進行中的下載任務")
+                .clicked()
                 {
                     if self.download_paused {
                         self.paused_flag.store(false, Ordering::SeqCst);
@@ -1083,20 +1152,16 @@ impl eframe::App for YtDownloaderApp {
                     }
                 }
 
-                if ui
-                    .add_enabled(
-                        can_stop,
-                        egui::Button::new(
-                            egui::RichText::new("停止下載").color(if can_stop {
-                                egui::Color32::from_rgb(220, 75, 75)
-                            } else {
-                                ui.visuals().weak_text_color()
-                            }),
-                        )
-                        .min_size(egui::vec2(82.0, 32.0)),
-                    )
-                    .on_hover_text("停止所有進行中與排隊中的下載任務")
-                    .clicked()
+                if theme::action_button(
+                    ui,
+                    can_stop,
+                    "停止下載",
+                    Color32::TRANSPARENT,
+                    pal.danger,
+                    Stroke::new(1.5_f32, pal.danger),
+                )
+                .on_hover_text("停止所有進行中與排隊中的下載任務")
+                .clicked()
                 {
                     self.cancel_flag.store(true, Ordering::SeqCst);
                     self.paused_flag.store(false, Ordering::SeqCst);
@@ -1113,42 +1178,51 @@ impl eframe::App for YtDownloaderApp {
                         Err(e) => self.logs.push(format!("[錯誤] {e}")),
                     }
                 }
-
-                ui.add_space(6.0);
-                ui.add(
-                    egui::ProgressBar::new(self.download_progress)
-                        .show_percentage()
-                        .text(&self.download_status),
-                );
             });
 
-            ui.add_space(8.0);
-            ui.separator();
+            ui.add_space(6.0);
+            let bar_text = format!(
+                "{}  {:.0}%",
+                self.download_status,
+                self.download_progress * 100.0
+            );
+            let bar_fill = if self.download_paused {
+                pal.amber
+            } else {
+                pal.accent
+            };
+            theme::progress_bar(ui, &pal, self.download_progress, &bar_text, bar_fill);
 
-            // 5. Log output (theme-aware frame)
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("執行日誌").strong());
+                theme::section_title(ui, &pal, "執行日誌");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("清除日誌").clicked() {
                         self.logs.clear();
                     }
                 });
             });
+            ui.add_space(2.0);
 
             egui::Frame::none()
-                .fill(ui.visuals().extreme_bg_color)
-                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                .inner_margin(8.0)
-                .rounding(4.0)
+                .fill(pal.log_bg)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .inner_margin(egui::Margin::same(10.0))
+                .rounding(6.0)
                 .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     egui::ScrollArea::vertical()
+                        .id_salt("log_scroll")
+                        .max_height(230.0)
+                        .min_scrolled_height(230.0)
                         .auto_shrink([false, false])
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
                             for line in &self.logs {
+                                let color = pal.log_color(theme::classify_log(line));
                                 ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(line).monospace().size(12.0),
+                                        RichText::new(line).monospace().size(12.5).color(color),
                                     )
                                     .wrap(),
                                 );
@@ -1156,5 +1230,43 @@ impl eframe::App for YtDownloaderApp {
                         });
                 });
         });
+    }
+}
+
+impl eframe::App for YtDownloaderApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.sync_theme(ctx);
+        self.handle_high_refresh_motion(ctx);
+        self.poll_worker_messages(ctx);
+
+        let pal = Palette::new(self.last_applied_dark.unwrap_or(true));
+
+        if self.modular_editor_open {
+            self.show_modular_editor_window(ctx, pal);
+        }
+
+        self.show_toolbar(ctx, pal);
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.bg)
+                    .inner_margin(egui::Margin::symmetric(16.0, 12.0)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("main_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.card_source(ui, pal);
+                        ui.add_space(10.0);
+                        self.card_mode(ui, pal);
+                        ui.add_space(10.0);
+                        self.card_output(ui, pal);
+                        ui.add_space(10.0);
+                        self.card_controls(ui, pal);
+                        ui.add_space(6.0);
+                    });
+            });
     }
 }

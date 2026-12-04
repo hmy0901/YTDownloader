@@ -3,6 +3,7 @@
 mod app;
 mod downloader;
 mod env_setup;
+mod theme;
 
 use eframe::egui;
 
@@ -57,8 +58,8 @@ fn setup_chinese_fonts(ctx: &egui::Context) {
 
 fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([780.0, 690.0])
-        .with_min_inner_size([640.0, 540.0]);
+        .with_inner_size([860.0, 900.0])
+        .with_min_inner_size([700.0, 620.0]);
 
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
@@ -78,7 +79,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "YTDownloader v7.5.0",
+        "YTDownloader v7.6.0",
         options,
         Box::new(|cc| {
             cc.egui_ctx
