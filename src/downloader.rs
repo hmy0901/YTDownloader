@@ -2,7 +2,9 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -619,30 +621,31 @@ pub fn preview_filename(config: &DownloadConfig) -> String {
     }
 }
 
-pub fn build_output_template(config: &DownloadConfig) -> String {
-    let sub = config.custom_subfolder.trim();
-    let prefix = if sub.is_empty() {
-        "%(playlist_title&{}/|)s".to_string()
+pub fn build_paths_arg(config: &DownloadConfig) -> String {
+    let base = config.output_dir.to_string_lossy();
+    let base = base.trim_end_matches(['\\', '/']);
+    let sub = sanitize_windows_text(config.custom_subfolder.trim());
+    if sub.is_empty() {
+        format!(r"{base}\%(playlist_title|)s")
     } else {
-        format!("{sub}/")
-    };
-
-    let filename = resolve_filename_template(config);
-    let template = config.output_dir.join(format!("{prefix}{filename}"));
-    template.to_string_lossy().to_string()
+        format!(r"{base}\{sub}")
+    }
 }
 
 pub fn build_ytdlp_args(config: &DownloadConfig, urls: &[String]) -> (Vec<String>, Vec<String>) {
     let mut notes = Vec::new();
     let ffmpeg_dir = ffmpeg_bin_dir(&config.base_dir);
-    let out_template = build_output_template(config);
+    let paths_arg = build_paths_arg(config);
+    let filename_template = resolve_filename_template(config);
 
     let mut args: Vec<String> = vec![
         "--newline".to_string(),
         "--encoding".to_string(),
         "utf-8".to_string(),
-        "--output".to_string(),
-        out_template,
+        "-P".to_string(),
+        paths_arg,
+        "-o".to_string(),
+        filename_template,
         "--ffmpeg-location".to_string(),
         ffmpeg_dir.to_string_lossy().to_string(),
         "--windows-filenames".to_string(),
@@ -791,14 +794,114 @@ pub fn build_ytdlp_args(config: &DownloadConfig, urls: &[String]) -> (Vec<String
     (args, notes)
 }
 
-pub fn start_download(config: DownloadConfig, tx: Sender<WorkerMsg>) {
+#[cfg(windows)]
+mod win_proc {
+    use core::ffi::c_void;
+
+    const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> *mut c_void;
+        fn CloseHandle(hObject: *mut c_void) -> i32;
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtSuspendProcess(ProcessHandle: *mut c_void) -> i32;
+        fn NtResumeProcess(ProcessHandle: *mut c_void) -> i32;
+    }
+
+    pub fn suspend(pid: u32) -> Result<(), String> {
+        unsafe {
+            let handle = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
+            if handle.is_null() {
+                return Err(format!("無法開啟行程 PID {pid} 進行暫停"));
+            }
+            let status = NtSuspendProcess(handle);
+            CloseHandle(handle);
+            if status == 0 {
+                Ok(())
+            } else {
+                Err(format!("NtSuspendProcess 失敗 (NTSTATUS: 0x{status:08X})"))
+            }
+        }
+    }
+
+    pub fn resume(pid: u32) -> Result<(), String> {
+        unsafe {
+            let handle = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
+            if handle.is_null() {
+                return Err(format!("無法開啟行程 PID {pid} 進行繼續"));
+            }
+            let status = NtResumeProcess(handle);
+            CloseHandle(handle);
+            if status == 0 {
+                Ok(())
+            } else {
+                Err(format!("NtResumeProcess 失敗 (NTSTATUS: 0x{status:08X})"))
+            }
+        }
+    }
+}
+
+pub fn suspend_process(pid: u32) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win_proc::suspend(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        Err("僅支援 Windows 平台暫停行程".to_string())
+    }
+}
+
+pub fn resume_process(pid: u32) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win_proc::resume(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        Err("僅支援 Windows 平台繼續行程".to_string())
+    }
+}
+
+pub fn stop_process_tree(pid: u32) -> Result<(), String> {
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("無法執行 taskkill: {e}"))?;
+
+    if output.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(format!("終止行程失敗: {err}"))
+    }
+}
+
+pub fn start_download(
+    config: DownloadConfig,
+    cancel_flag: Arc<AtomicBool>,
+    tx: Sender<WorkerMsg>,
+) {
     std::thread::spawn(move || {
         let exe = ytdlp_path(&config.base_dir);
         if !exe.is_file() {
             let _ = tx.send(WorkerMsg::Log(
                 "[錯誤] 找不到 ytdlp.exe，請先初始化環境。".to_string(),
             ));
-            let _ = tx.send(WorkerMsg::DownloadFinished(false));
+            let _ = tx.send(WorkerMsg::DownloadFinished { cancelled: false });
             return;
         }
 
@@ -813,7 +916,7 @@ pub fn start_download(config: DownloadConfig, tx: Sender<WorkerMsg>) {
             let _ = tx.send(WorkerMsg::Log(
                 "[錯誤] 請輸入至少一個有效的網址。".to_string(),
             ));
-            let _ = tx.send(WorkerMsg::DownloadFinished(false));
+            let _ = tx.send(WorkerMsg::DownloadFinished { cancelled: false });
             return;
         }
 
@@ -822,7 +925,7 @@ pub fn start_download(config: DownloadConfig, tx: Sender<WorkerMsg>) {
                 "[錯誤] 無法建立輸出資料夾 {}: {e}",
                 config.output_dir.display()
             )));
-            let _ = tx.send(WorkerMsg::DownloadFinished(false));
+            let _ = tx.send(WorkerMsg::DownloadFinished { cancelled: false });
             return;
         }
 
@@ -848,6 +951,9 @@ pub fn start_download(config: DownloadConfig, tx: Sender<WorkerMsg>) {
 
         match cmd.spawn() {
             Ok(mut child) => {
+                let pid = child.id();
+                let _ = tx.send(WorkerMsg::DownloadStarted(pid));
+
                 let stdout_handle = child.stdout.take().map(|stdout| {
                     let tx_out = tx.clone();
                     std::thread::spawn(move || {
@@ -879,10 +985,15 @@ pub fn start_download(config: DownloadConfig, tx: Sender<WorkerMsg>) {
                     let _ = h.join();
                 }
 
-                if success {
+                let cancelled = cancel_flag.load(Ordering::SeqCst);
+                if cancelled {
+                    let _ = tx.send(WorkerMsg::DownloadStatus("已停止".to_string()));
+                    let _ = tx.send(WorkerMsg::DownloadFinished { cancelled: true });
+                } else if success {
                     let _ = tx.send(WorkerMsg::DownloadProgress(1.0));
                     let _ = tx.send(WorkerMsg::DownloadStatus("下載完成！".to_string()));
                     let _ = tx.send(WorkerMsg::Log("[完成] 所有下載任務已順利完成。".to_string()));
+                    let _ = tx.send(WorkerMsg::DownloadFinished { cancelled: false });
                 } else {
                     let _ = tx.send(WorkerMsg::DownloadStatus(
                         "下載結束（部分或全部任務失敗）".to_string(),
@@ -890,13 +1001,13 @@ pub fn start_download(config: DownloadConfig, tx: Sender<WorkerMsg>) {
                     let _ = tx.send(WorkerMsg::Log(
                         "[失敗] yt-dlp 回傳非零狀態碼，請檢查上方日誌訊息。".to_string(),
                     ));
+                    let _ = tx.send(WorkerMsg::DownloadFinished { cancelled: false });
                 }
-                let _ = tx.send(WorkerMsg::DownloadFinished(success));
             }
             Err(e) => {
                 let _ = tx.send(WorkerMsg::DownloadStatus("啟動失敗".to_string()));
                 let _ = tx.send(WorkerMsg::Log(format!("[錯誤] 無法啟動 ytdlp.exe: {e}")));
-                let _ = tx.send(WorkerMsg::DownloadFinished(false));
+                let _ = tx.send(WorkerMsg::DownloadFinished { cancelled: false });
             }
         }
     });
@@ -1127,5 +1238,35 @@ mod tests {
             "EP%(title)s.%(ext)s"
         );
         assert_eq!(preview_filename(&cfg), "EP影片標題.mp3");
+    }
+
+    #[test]
+    fn test_paths_and_output_separation() {
+        let urls = vec!["https://youtu.be/abc".to_string()];
+        let mut cfg = sample_config();
+        cfg.naming_preset = NamingRulePreset::Autonumber3;
+
+        // Default: empty custom_subfolder -> -P "<output_dir>\%(playlist_title|)s", -o pure filename
+        let (args, _) = build_ytdlp_args(&cfg, &urls);
+        assert!(args.windows(2).any(|w| {
+            w == [
+                "-P",
+                r"C:\Users\Test\Downloads\YTDownloader\%(playlist_title|)s",
+            ]
+        }));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["-o", "%(autonumber)03d - %(title)s.%(ext)s"]));
+        assert!(!args.contains(&"--output".to_string()));
+
+        // Custom subfolder -> -P "<output_dir>\<sub_folder>"
+        cfg.custom_subfolder = "MyPodcast/Test".to_string();
+        let (args_sub, _) = build_ytdlp_args(&cfg, &urls);
+        assert!(args_sub.windows(2).any(|w| {
+            w == ["-P", r"C:\Users\Test\Downloads\YTDownloader\MyPodcastTest"]
+        }));
+        assert!(args_sub
+            .windows(2)
+            .any(|w| w == ["-o", "%(autonumber)03d - %(title)s.%(ext)s"]));
     }
 }
