@@ -8,9 +8,9 @@
 
 自 V7.0 起，您不再需要下載上百 MB 的壓縮包：
 
-1. 前往 **[Releases 頁面](https://github.com/hmy0901/YTDownloader/releases)** 下載最新版的輕量級 `YTDownloader.exe`（僅約 3.8 MB）。
-2. 將 `YTDownloader.exe` 放在任意資料夾後直接雙擊執行（無黑框、免安裝）。
-3. **自動初始化環境**：首次啟動若偵測到同目錄缺少 `ytdlp.exe` 或 `ffmpeg\bin\ffmpeg.exe`，程式會自動顯示進度條並從 GitHub 官方直連下載：
+1. 前往 **[Releases 頁面](https://github.com/hmy0901/YTDownloader/releases)** 下載最新版的輕量級 `YTDownloader.exe`（僅約 4.7 MB，內嵌專屬應用程式圖示）。
+2. 將 `YTDownloader.exe` 放在任意資料夾後直接雙擊執行（無黑框、免安裝；**V7.1 起啟動時會自動請求系統管理員權限（UAC）**，確保可順利在任意路徑寫入與更新 `ytdlp.exe` 及 `ffmpeg`）。
+3. **自動初始化環境**：首次啟動若偵測到同目錄缺少 `ytdlp.exe` 或 `ffmpeg\bin\ffmpeg.exe`，程式會自動顯示進度條並透過 HTTPS（`rustls`）從 GitHub 官方直連下載：
    - `yt-dlp/yt-dlp` 官方最新 `yt-dlp.exe`（存為同目錄 `ytdlp.exe`）
    - `BtbN/FFmpeg-Builds` 官方 Windows 64-bit GPL 壓縮包（自動提取 `ffmpeg.exe` 與 `ffprobe.exe` 至 `ffmpeg\bin\`）
 4. 如需桌面捷徑，可直接點擊介面右上角的 **「建立桌面捷徑」** 按鈕。
@@ -71,6 +71,7 @@ cargo build --release
 
 | 版本 | 發布日期 | 架構 / 核心 | 主要變更內容 |
 | --- | --- | --- | --- |
+| **V7.1** | 2026-12-04 | Rust (`eframe` + `rustls`) | • 啟用 `ureq` `rustls` TLS 後端，修復 GitHub HTTPS 自動下載失敗問題<br>• 優化介面重繪節流（僅於收到背景訊息或忙碌時節流重繪），消除畫面閃爍與初始化失敗自動重試<br>• 設計並嵌入多尺寸應用程式圖示（`assets/icon.ico`、`icon.png`）至執行檔資源與視窗／工作列<br>• 透過 `build.rs` 嵌入 Windows UAC Manifest（`requireAdministrator`），啟動自動提權確保寫入權限 |
 | **V7.0** | 2026-12-04 | Rust (`eframe`) GUI | • 全面重寫為純 Rust 單一執行檔 GUI，移除對 `.cmd` 腳本的依賴<br>• 內建從 GitHub 官方自動下載 `ytdlp.exe` 與 `ffmpeg` 初始化機制<br>• 新增最高畫質不轉檔、僅下載 `.srt` 字幕、瀏覽器／檔案 Cookies 支援、即時進度條與桌面捷徑建立按鈕 |
 | **V6.0** | 2026-02-22 | Batch + `yt-dlp 2026.02.04` | • 啟動自動 `ytdlp.exe -U`、輸出 4 位數自動編號、繁中語系參數與雙引號路徑修正 |
 | **V4.0** | 2025-06-16 | Batch + `yt-dlp 2025.06.09` | • 更新內建 `ytdlp.exe` 至 `2025.06.09` |

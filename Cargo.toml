@@ -1,14 +1,17 @@
 [package]
 name = "YTDownloader"
-version = "7.0.0"
+version = "7.1.0"
 edition = "2021"
 description = "Lightweight Windows GUI YouTube downloader powered by yt-dlp and FFmpeg"
 
 [dependencies]
 eframe = "0.29"
 rfd = "0.15"
-ureq = { version = "2.10", default-features = false, features = ["native-tls"] }
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
+
+[build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = "s"

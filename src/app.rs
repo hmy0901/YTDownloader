@@ -150,8 +150,10 @@ impl YtDownloaderApp {
                 }
             }
         }
-        if received || self.env_busy || self.download_busy || self.update_busy {
-            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        if received {
+            ctx.request_repaint();
+        } else if self.env_busy || self.download_busy || self.update_busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 }
@@ -163,7 +165,7 @@ impl eframe::App for YtDownloaderApp {
         egui::TopBottomPanel::top("header_panel").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.heading("YTDownloader v7.0");
+                ui.heading("YTDownloader v7.1");
                 ui.add_space(12.0);
 
                 let yt_color = if self.ytdlp_ok {
@@ -235,9 +237,7 @@ impl eframe::App for YtDownloaderApp {
                     ui.label(&self.env_label);
                     if self.env_busy {
                         ui.add(
-                            egui::ProgressBar::new(self.env_progress)
-                                .show_percentage()
-                                .animate(true),
+                            egui::ProgressBar::new(self.env_progress).show_percentage(),
                         );
                     }
                 });

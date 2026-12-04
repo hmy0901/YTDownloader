@@ -37,15 +37,21 @@ fn setup_chinese_fonts(ctx: &egui::Context) {
 }
 
 fn main() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([760.0, 660.0])
+        .with_min_inner_size([620.0, 520.0]);
+
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([760.0, 660.0])
-            .with_min_inner_size([620.0, 520.0]),
+        viewport,
         ..Default::default()
     };
 
     eframe::run_native(
-        "YTDownloader v7.0",
+        "YTDownloader v7.1",
         options,
         Box::new(|cc| {
             setup_chinese_fonts(&cc.egui_ctx);
